@@ -69,6 +69,9 @@ Rychlé (bez modelu a sítě): `.venv\Scripts\python.exe -m pytest -q -m "not sl
 | Chybný plán se neprovede ani nezeptá | `test_chybny_plan_se_neprovede` | |
 | Klik na neexistující prvek selže | `test_klik_na_neexistujici_prvek_selze` | |
 | **Posunutý prvek se neklikne naslepo** | `test_posunuty_prvek_se_neklikne_naslepo` | souřadnicová pojistka |
+| **Posunutý prvek se neklikne ani přes UIA** | `test_klik_odmitne_posunuty_prvek_jeste_pred_clickem` | kontrola před `Click()` |
+| Scroll nejdřív najede na prvek | `test_scroll_nejdriv_prejede_na_prvek` | kolečko patří prvku, ne kurzoru |
+| DPI awareness se zapne bez chyby | `test_dpi_zapnuti_nespadne` | jinak klik sedne vedle na 125 % |
 | Celé kolo: otázka → odpověď → hlas | `test_cely_kolo_od_otazky_k_odpovedi` | `Engine` se skutečným modelem |
 | Kolo se po dokončení uklidí | `test_kolo_se_uklidí_po_dokonceni` | stav `idle`, `is_busy` |
 | Porovnání verzí | `test_porovnani_verzi` | 7 případů, včetně `v0.10.0 > 0.9.0` |

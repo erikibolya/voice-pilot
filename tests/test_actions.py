@@ -162,3 +162,49 @@ def test_posunuty_prvek_se_neklikne_naslepo():
 
     with pytest.raises(ActionError):
         actions.execute(Action(type="click", target=1), snap)
+
+
+# ------------------------------------------------------------ tvrdší základy
+
+
+def test_klik_odmitne_posunuty_prvek_jeste_pred_clickem():
+    """I když by UIA Click prošel, posunutý prvek neklikneme."""
+    snap = _snap()
+
+    class Posunuty:
+        kliknuto = False
+
+        def Click(self):
+            Posunuty.kliknuto = True
+
+        @property
+        def BoundingRectangle(self):
+            class R:
+                left, top, right, bottom = 900, 900, 940, 920
+
+            return R()
+
+    snap.elements[0].control = Posunuty()
+
+    with pytest.raises(ActionError):
+        actions.execute(Action(type="click", target=1), snap)
+    assert Posunuty.kliknuto is False
+
+
+def test_scroll_nejdriv_prejede_na_prvek(monkeypatch):
+    pozice = []
+    rol = []
+    monkeypatch.setattr(actions, "_presun_mysi", lambda x, y: pozice.append((x, y)))
+    monkeypatch.setattr(actions, "_roluj", lambda smer, mnozstvi: rol.append((smer, mnozstvi)))
+
+    actions.execute(Action(type="scroll", target=1, direction="down", amount=2), _snap())
+
+    assert pozice == [(30, 20)]
+    assert rol == [("down", 2)]
+
+
+def test_dpi_zapnuti_nespadne():
+    from pilot import dpi
+
+    assert isinstance(dpi.enable(), bool)
+    assert isinstance(dpi.enable(), bool)
