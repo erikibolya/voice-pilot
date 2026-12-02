@@ -275,6 +275,18 @@ def execute(action: Action, snap: Snapshot) -> str:
         return f"přepnuto na „{element.name}“"
 
     if action.type == "type":
+        import uiautomation as auto
+
+        if element is not None:
+            value = _pattern(element, auto.PatternId.ValuePattern)
+            if value is not None:
+                try:
+                    if not value.IsReadOnly:
+                        value.SetValue(action.text)
+                        return f"napsáno {len(action.text)} znaků"
+                except Exception:
+                    pass
+
         if action.x is not None and action.y is not None:
             _klik_mysi(action.x, action.y, "click")   # nejdřív klikni do pole
             time.sleep(0.1)
@@ -413,6 +425,42 @@ def _na_webu(action: Action, element: Element) -> str:
         tab.close()
 
 
+def _pattern(element: Element, pattern_id):
+    """Vrátí UIA pattern, nebo None. Nikdy nevyhazuje."""
+    control = element.control
+    if control is None:
+        return None
+    try:
+        return control.GetPattern(pattern_id)
+    except Exception:
+        return None
+
+
+def _vzory_klik(element: Element) -> bool:
+    """Nejspolehlivější cesta: Invoke → SelectionItem → Toggle → ExpandCollapse.
+
+    Je to totéž, co dělá UiAgent v Depthloomu, a je to bezpečnější než
+    souřadnice: pattern míří na konkrétní prvek, ne na místo na obrazovce.
+    """
+    import uiautomation as auto
+
+    for pattern_id, akce in (
+        (auto.PatternId.InvokePattern, "Invoke"),
+        (auto.PatternId.SelectionItemPattern, "Select"),
+        (auto.PatternId.TogglePattern, "Toggle"),
+        (auto.PatternId.ExpandCollapsePattern, "Expand"),
+    ):
+        pattern = _pattern(element, pattern_id)
+        if pattern is None:
+            continue
+        try:
+            getattr(pattern, akce)()
+            return True
+        except Exception:
+            continue
+    return False
+
+
 def _klikni(element: Element, kind: str) -> None:
     control = element.control
     if control is not None:
@@ -422,6 +470,9 @@ def _klikni(element: Element, kind: str) -> None:
             raise ActionError(
                 f"„{element.name}“ se mezitím posunul nebo zmizel, neklikám naslepo"
             )
+
+        if kind == "click" and _vzory_klik(element):
+            return
 
         try:
             if kind == "click":
@@ -455,13 +506,8 @@ def _porad_na_miste(element: Element, tolerance: int = 6) -> bool:
 
 
 def _invoke(element: Element) -> None:
-    control = element.control
-    if control is not None:
-        try:
-            control.Invoke()
-            return
-        except Exception:
-            pass
+    if _vzory_klik(element):
+        return
     x, y = element.center
     _klik_mysi(x, y, "click")
 

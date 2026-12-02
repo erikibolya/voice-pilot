@@ -208,3 +208,79 @@ def test_dpi_zapnuti_nespadne():
 
     assert isinstance(dpi.enable(), bool)
     assert isinstance(dpi.enable(), bool)
+
+
+# ------------------------------------------------------- UIA patterny první
+
+
+def _kontrola(pattern_id, pattern, rect=(10, 10, 50, 30)):
+    class Kontrola:
+        def GetPattern(self, pid):
+            if pid == pattern_id:
+                return pattern
+            raise KeyError(pid)
+
+        @property
+        def BoundingRectangle(self):
+            left, top, right, bottom = rect
+            return type("R", (), {"left": left, "top": top, "right": right, "bottom": bottom})
+
+    return Kontrola()
+
+
+def test_klik_pouzije_invoke_pattern_misto_mysi(monkeypatch):
+    import uiautomation as auto
+
+    zavolano = []
+
+    class Invoke:
+        def Invoke(self):
+            zavolano.append("invoke")
+
+    snap = _snap()
+    snap.elements[0].control = _kontrola(auto.PatternId.InvokePattern, Invoke())
+    monkeypatch.setattr(actions, "_klik_mysi", lambda *a: pytest.fail("nemá klikat myší"))
+
+    actions.execute(Action(type="click", target=1), snap)
+
+    assert zavolano == ["invoke"]
+
+
+def test_psani_pouzije_value_pattern(monkeypatch):
+    import uiautomation as auto
+
+    napsano = []
+
+    class Value:
+        IsReadOnly = False
+
+        def SetValue(self, text):
+            napsano.append(text)
+
+    snap = _snap()
+    snap.elements[2].control = _kontrola(auto.PatternId.ValuePattern, Value(), (10, 40, 210, 60))
+    monkeypatch.setattr(actions, "_napis", lambda text: pytest.fail("nemá psát klávesnicí"))
+
+    actions.execute(Action(type="type", target=3, text="nove.pdf"), snap)
+
+    assert napsano == ["nove.pdf"]
+
+
+def test_readonly_pole_pise_klavesnici(monkeypatch):
+    import uiautomation as auto
+
+    napsano = []
+
+    class Value:
+        IsReadOnly = True
+
+        def SetValue(self, text):
+            pytest.fail("do read-only pole nemá zapisovat")
+
+    snap = _snap()
+    snap.elements[2].control = _kontrola(auto.PatternId.ValuePattern, Value(), (10, 40, 210, 60))
+    monkeypatch.setattr(actions, "_napis", lambda text: napsano.append(text))
+
+    actions.execute(Action(type="type", target=3, text="nove.pdf"), snap)
+
+    assert napsano == ["nove.pdf"]
