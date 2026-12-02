@@ -25,6 +25,11 @@ from pilot.app import _configure_console, listen_once, text_mode
 def main() -> int:
     _configure_console()
 
+    # Dřív než se cokoli zeptá na souřadnice: fyzické pixely, ne virtualizované.
+    from pilot import dpi
+
+    dpi.enable()
+
     parser = argparse.ArgumentParser(add_help=True, description="voice-pilot")
     parser.add_argument("--gui", action="store_true", help="okno (výchozí)")
     parser.add_argument("--cli", action="store_true", help="terminálová smyčka")

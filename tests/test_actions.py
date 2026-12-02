@@ -162,3 +162,125 @@ def test_posunuty_prvek_se_neklikne_naslepo():
 
     with pytest.raises(ActionError):
         actions.execute(Action(type="click", target=1), snap)
+
+
+# ------------------------------------------------------------ tvrdší základy
+
+
+def test_klik_odmitne_posunuty_prvek_jeste_pred_clickem():
+    """I když by UIA Click prošel, posunutý prvek neklikneme."""
+    snap = _snap()
+
+    class Posunuty:
+        kliknuto = False
+
+        def Click(self):
+            Posunuty.kliknuto = True
+
+        @property
+        def BoundingRectangle(self):
+            class R:
+                left, top, right, bottom = 900, 900, 940, 920
+
+            return R()
+
+    snap.elements[0].control = Posunuty()
+
+    with pytest.raises(ActionError):
+        actions.execute(Action(type="click", target=1), snap)
+    assert Posunuty.kliknuto is False
+
+
+def test_scroll_nejdriv_prejede_na_prvek(monkeypatch):
+    pozice = []
+    rol = []
+    monkeypatch.setattr(actions, "_presun_mysi", lambda x, y: pozice.append((x, y)))
+    monkeypatch.setattr(actions, "_roluj", lambda smer, mnozstvi: rol.append((smer, mnozstvi)))
+
+    actions.execute(Action(type="scroll", target=1, direction="down", amount=2), _snap())
+
+    assert pozice == [(30, 20)]
+    assert rol == [("down", 2)]
+
+
+def test_dpi_zapnuti_nespadne():
+    from pilot import dpi
+
+    assert isinstance(dpi.enable(), bool)
+    assert isinstance(dpi.enable(), bool)
+
+
+# ------------------------------------------------------- UIA patterny první
+
+
+def _kontrola(pattern_id, pattern, rect=(10, 10, 50, 30)):
+    class Kontrola:
+        def GetPattern(self, pid):
+            if pid == pattern_id:
+                return pattern
+            raise KeyError(pid)
+
+        @property
+        def BoundingRectangle(self):
+            left, top, right, bottom = rect
+            return type("R", (), {"left": left, "top": top, "right": right, "bottom": bottom})
+
+    return Kontrola()
+
+
+def test_klik_pouzije_invoke_pattern_misto_mysi(monkeypatch):
+    import uiautomation as auto
+
+    zavolano = []
+
+    class Invoke:
+        def Invoke(self):
+            zavolano.append("invoke")
+
+    snap = _snap()
+    snap.elements[0].control = _kontrola(auto.PatternId.InvokePattern, Invoke())
+    monkeypatch.setattr(actions, "_klik_mysi", lambda *a: pytest.fail("nemá klikat myší"))
+
+    actions.execute(Action(type="click", target=1), snap)
+
+    assert zavolano == ["invoke"]
+
+
+def test_psani_pouzije_value_pattern(monkeypatch):
+    import uiautomation as auto
+
+    napsano = []
+
+    class Value:
+        IsReadOnly = False
+
+        def SetValue(self, text):
+            napsano.append(text)
+
+    snap = _snap()
+    snap.elements[2].control = _kontrola(auto.PatternId.ValuePattern, Value(), (10, 40, 210, 60))
+    monkeypatch.setattr(actions, "_napis", lambda text: pytest.fail("nemá psát klávesnicí"))
+
+    actions.execute(Action(type="type", target=3, text="nove.pdf"), snap)
+
+    assert napsano == ["nove.pdf"]
+
+
+def test_readonly_pole_pise_klavesnici(monkeypatch):
+    import uiautomation as auto
+
+    napsano = []
+
+    class Value:
+        IsReadOnly = True
+
+        def SetValue(self, text):
+            pytest.fail("do read-only pole nemá zapisovat")
+
+    snap = _snap()
+    snap.elements[2].control = _kontrola(auto.PatternId.ValuePattern, Value(), (10, 40, 210, 60))
+    monkeypatch.setattr(actions, "_napis", lambda text: napsano.append(text))
+
+    actions.execute(Action(type="type", target=3, text="nove.pdf"), snap)
+
+    assert napsano == ["nove.pdf"]

@@ -275,6 +275,18 @@ def execute(action: Action, snap: Snapshot) -> str:
         return f"přepnuto na „{element.name}“"
 
     if action.type == "type":
+        import uiautomation as auto
+
+        if element is not None:
+            value = _pattern(element, auto.PatternId.ValuePattern)
+            if value is not None:
+                try:
+                    if not value.IsReadOnly:
+                        value.SetValue(action.text)
+                        return f"napsáno {len(action.text)} znaků"
+                except Exception:
+                    pass
+
         if action.x is not None and action.y is not None:
             _klik_mysi(action.x, action.y, "click")   # nejdřív klikni do pole
             time.sleep(0.1)
@@ -288,6 +300,9 @@ def execute(action: Action, snap: Snapshot) -> str:
         return f"stisknuto {action.keys}"
 
     if action.type == "scroll":
+        if element is not None:
+            x, y = element.center
+            _presun_mysi(x, y)
         _roluj(action.direction, action.amount)
         return f"rolováno {action.direction}"
 
@@ -324,13 +339,32 @@ def _najdi_okno(title: str) -> int:
 
 
 def _aktivuj(title: str) -> str:
-    """Přenese okno dopředu — bez klikání na panel úloh."""
+    """Přenese okno dopředu — bez klikání na panel úloh.
+
+    SetForegroundWindow může Windows tiše odmítnout (ochrana proti krádeži
+    fokusu), takže výsledek ověříme a případně to zkusíme přes AttachThreadInput.
+    """
     import ctypes
 
     hwnd = _najdi_okno(title)
     user32 = ctypes.windll.user32
     user32.ShowWindow(hwnd, 9)          # SW_RESTORE
     user32.SetForegroundWindow(hwnd)
+
+    if user32.GetForegroundWindow() != hwnd:
+        try:
+            cizi = user32.GetWindowThreadProcessId(hwnd, None)
+            nase = ctypes.windll.kernel32.GetCurrentThreadId()
+            user32.AttachThreadInput(nase, cizi, True)
+            user32.BringWindowToTop(hwnd)
+            user32.SetForegroundWindow(hwnd)
+            user32.AttachThreadInput(nase, cizi, False)
+        except Exception:
+            pass
+
+    if user32.GetForegroundWindow() != hwnd:
+        raise ActionError(f'okno „{title}“ se nepodařilo přenést dopředu')
+
     return f'přepnuto na „{title}“'
 
 
@@ -391,9 +425,55 @@ def _na_webu(action: Action, element: Element) -> str:
         tab.close()
 
 
+def _pattern(element: Element, pattern_id):
+    """Vrátí UIA pattern, nebo None. Nikdy nevyhazuje."""
+    control = element.control
+    if control is None:
+        return None
+    try:
+        return control.GetPattern(pattern_id)
+    except Exception:
+        return None
+
+
+def _vzory_klik(element: Element) -> bool:
+    """Nejspolehlivější cesta: Invoke → SelectionItem → Toggle → ExpandCollapse.
+
+    Je to totéž, co dělá UiAgent v Depthloomu, a je to bezpečnější než
+    souřadnice: pattern míří na konkrétní prvek, ne na místo na obrazovce.
+    """
+    import uiautomation as auto
+
+    for pattern_id, akce in (
+        (auto.PatternId.InvokePattern, "Invoke"),
+        (auto.PatternId.SelectionItemPattern, "Select"),
+        (auto.PatternId.TogglePattern, "Toggle"),
+        (auto.PatternId.ExpandCollapsePattern, "Expand"),
+    ):
+        pattern = _pattern(element, pattern_id)
+        if pattern is None:
+            continue
+        try:
+            getattr(pattern, akce)()
+            return True
+        except Exception:
+            continue
+    return False
+
+
 def _klikni(element: Element, kind: str) -> None:
     control = element.control
     if control is not None:
+        # Ověřit polohu dřív, než UIA klikneme: control je živý COM objekt a po
+        # překreslení může ukazovat na jiný prvek, i když Click() projde.
+        if not _porad_na_miste(element):
+            raise ActionError(
+                f"„{element.name}“ se mezitím posunul nebo zmizel, neklikám naslepo"
+            )
+
+        if kind == "click" and _vzory_klik(element):
+            return
+
         try:
             if kind == "click":
                 control.Click()
@@ -404,12 +484,6 @@ def _klikni(element: Element, kind: str) -> None:
             return
         except Exception:
             pass  # některé prvky UIA neumí, zkusíme souřadnice
-
-        # Než klikneme naslepo, ověříme, že prvek je pořád tam, kde byl.
-        if not _porad_na_miste(element):
-            raise ActionError(
-                f"„{element.name}“ se mezitím posunul nebo zmizel, neklikám naslepo"
-            )
 
     x, y = element.center
     _klik_mysi(x, y, kind)
@@ -432,13 +506,8 @@ def _porad_na_miste(element: Element, tolerance: int = 6) -> bool:
 
 
 def _invoke(element: Element) -> None:
-    control = element.control
-    if control is not None:
-        try:
-            control.Invoke()
-            return
-        except Exception:
-            pass
+    if _vzory_klik(element):
+        return
     x, y = element.center
     _klik_mysi(x, y, "click")
 
@@ -471,6 +540,13 @@ def _klik_mysi(x: int, y: int, kind: str) -> None:
         user32.mouse_event(down, 0, 0, 0, 0)
         user32.mouse_event(up, 0, 0, 0, 0)
         time.sleep(0.08)
+
+
+def _presun_mysi(x: int, y: int) -> None:
+    import ctypes
+
+    ctypes.windll.user32.SetCursorPos(int(x), int(y))
+    time.sleep(0.05)
 
 
 def _napis(text: str) -> None:
