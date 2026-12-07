@@ -612,8 +612,10 @@ class LiveSession:
                     )
                 )
 
-        if responses and self._session is not None:
-            await self._session.send_tool_response(function_responses=responses)
+        if responses:
+            target = session or self._session
+            if target is not None:
+                await target.send_tool_response(function_responses=responses)
 
     def _response(
         self,
