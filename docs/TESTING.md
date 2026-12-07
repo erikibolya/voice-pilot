@@ -136,6 +136,9 @@ Projde mikrofon → Whisper → UI Automation → model → reproduktory a vypí
 
 | Funkce | Test | Poznámka |
 |---|---|---|
+| Výchozí nastavení živého režimu | `test_live_defaults_sedí` | `voice_mode=dictation`, model a jazyk |
+| Přepis se neslévá ani nezdvojuje | `test_append_transcript_umi_kousky_i_celou_vetu` | kousky i celá rostoucí věta |
+| Connect config má hlas, jazyk a tři nástroje | `test_connect_config_ma_hlasy_a_nastroje` | audio, `cs-CZ`, thinking MINIMAL |
 | `delegate_task` je NON_BLOCKING a chce instrukci | `test_delegate_je_necakajici_a_chce_instrukci` | vysoké rozhraní pro hlas |
 | Tool call předá instrukci workeru | `test_live_session_umi_odpovedet_na_tool_call` | mapování function call → task |
 | Prázdná instrukce se odmítne | `test_live_session_odmitne_prazdnou_instrukci` | model nedostane prázdný úkol |
