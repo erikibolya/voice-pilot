@@ -25,6 +25,25 @@ jobs:
       - name: Inno Setup
         run: choco install innosetup --no-progress -y
 
+      - name: Přibalený Python a kola (včetně google-genai)
+        run: powershell -ExecutionPolicy Bypass -File tools/vendor_deps.ps1
+
+      - name: Ověření, že kola obsahují živý režim
+        shell: pwsh
+        run: |
+          $povinne = @(
+            "google_genai-*.whl",
+            "google_auth-*.whl",
+            "websockets-*.whl",
+            "pydantic-*.whl"
+          )
+          foreach ($vzor in $povinne) {
+            if (-not (Get-ChildItem "installer/vendor/wheels" -Filter $vzor)) {
+              throw "v přibalených kolech chybí $vzor"
+            }
+          }
+          "Kola obsahují google-genai i přenosové závislosti."
+
       - name: Sestavení instalátoru
         run: powershell -ExecutionPolicy Bypass -File tools/build_installer.ps1 -Version ${{ github.ref_name }}
 
@@ -34,6 +53,78 @@ jobs:
           $f = Get-ChildItem dist/voice-pilot-*-setup.exe
           if (-not $f) { throw "instalátor se nevytvořil" }
           "Velikost: {0:N1} MB" -f ($f.Length / 1MB)
+
+      - name: Čistá instalace bez systémového Pythonu + živý smoke check
+        shell: pwsh
+        run: |
+          $setup = Get-ChildItem dist/voice-pilot-*-setup.exe |
+                   Sort-Object LastWriteTime -Descending | Select-Object -First 1
+
+          # Simulace čistého Windows: vyřaď systémový Python z PATH. Instalátor
+          # i aplikace musí použít jen přibalený python\python.exe.
+          $env:PATH = ($env:PATH -split ";" | Where-Object { $_ -and $_ -notmatch "python" }) -join ";"
+          $systemPython = Get-Command python -ErrorAction SilentlyContinue
+          if ($systemPython) {
+            Write-Host "Pozn.: v PATH zbyl $($systemPython.Source); aplikace ho nesmí použít."
+          }
+
+          $app = Join-Path $env:LOCALAPPDATA "VoicePilot"
+          $installLog = Join-Path $app "install.log"
+          $setupLog = Join-Path $env:RUNNER_TEMP "installer-setup.log"
+
+          Start-Process -FilePath $setup.FullName `
+            -ArgumentList "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/LOG=$setupLog" `
+            -Wait
+
+          if (-not (Test-Path $installLog)) { throw "bootstrap nevytvořil install.log" }
+          Get-Content $installLog | Select-Object -Last 25 | Write-Host
+          $text = Get-Content $installLog -Raw
+          if ($text -match "CHYBA:") { throw "bootstrap skončil chybou, viz install.log" }
+          if ($text -notmatch "Hotovo\.") { throw "bootstrap nedoběhl do konce" }
+
+          $py = Join-Path $app "python\python.exe"
+          $run = Join-Path $app "run.py"
+          if (-not (Test-Path $py)) { throw "přibalený Python chybí" }
+
+          # 1) Importy živého režimu z přibaleného Pythonu — odhalí chybějící
+          #    kolo i chybějící DLL (sounddevice/PortAudio, pydantic_core).
+          $prefix = & $py -c "import sys; print(sys.prefix)"
+          Write-Host "Python prefix: $prefix"
+          if ($prefix -notlike "$app*") { throw "nepoužívá se přibalený Python: $prefix" }
+
+          & $py -c "import google.genai; import pilot.live; from google.genai import types; print('import ok')"
+          if ($LASTEXITCODE -ne 0) { throw "import google.genai / pilot.live selhal" }
+
+          # 2) Bez klíče musí --live-check skončit 1 se srozumitelnou hláškou.
+          Remove-Item Env:GEMINI_API_KEY -ErrorAction SilentlyContinue
+          $bezKlice = & $py $run --live-check 2>&1
+          $kod = $LASTEXITCODE
+          $bezKlice | Write-Host
+          if ($kod -ne 1) { throw "bez klíče má --live-check skončit 1 (bylo $kod)" }
+          if (($bezKlice -join "`n") -notmatch "chybí Gemini API klíč") {
+            throw "bez klíče chybí srozumitelná hláška"
+          }
+
+          # 3) S klíčem --live-check projde (klíč se nikam neukládá).
+          $env:GEMINI_API_KEY = "ci-placeholder-not-a-real-key"
+          $sKlicem = & $py $run --live-check 2>&1
+          $kod = $LASTEXITCODE
+          $sKlicem | Write-Host
+          if ($kod -ne 0) { throw "--live-check s klíčem selhal (kód $kod)" }
+          if (($sKlicem -join "`n") -notmatch "google-genai") {
+            throw "--live-check nehlásí verzi google-genai"
+          }
+
+          # 4) Vstupní bod --live se načte; bez běžícího OpenCode skončí
+          #    srozumitelně, ne chybějícím importem nebo DLL.
+          $live = & $py $run --live 2>&1
+          $live | Write-Host
+          if (($live -join "`n") -match "ModuleNotFoundError|ImportError|DLL load failed") {
+            throw "--live spadl na import nebo DLL"
+          }
+          Remove-Item Env:GEMINI_API_KEY -ErrorAction SilentlyContinue
+
+          "Čistá instalace a živý smoke check prošly."
 
       - name: Vydání
         env:

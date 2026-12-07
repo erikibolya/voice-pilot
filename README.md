@@ -37,7 +37,8 @@ Nepotřebuje správce, instaluje se do `%LOCALAPPDATA%\VoicePilot`.
 
 Instalátor **přibaluje vlastní Python i všechny balíčky**, takže nepotřebuje
 Python v systému ani internet. Instalace trvá asi minutu a loguje se do
-`install.log`.
+`install.log`. Mezi balíčky patří i `google-genai` s přenosovými závislostmi,
+takže živý hovor funguje hned po instalaci — viz [docs/LIVE.md](docs/LIVE.md).
 
 CUDA knihovny pro GPU (1,3 GB) se stahují až během instalace a jen když
 najde NVIDIA kartu. Bez nich aplikace funguje, jen je přepis ~6× pomalejší.
@@ -111,8 +112,15 @@ zruší běžící úkol a `F9` zůstává diktování.
 Z terminálu jde pořád spustit:
 
 ```bash
-run.py --live-check     # ověří klíč a model
+run.py --live-check     # ověří klíč, model a přibalený google-genai
 run.py --live           # živý hovor
+```
+
+V nainstalované aplikaci stačí zkratka s argumentem:
+
+```powershell
+& "$env:LOCALAPPDATA\VoicePilot\launch.cmd" --live-check
+& "$env:LOCALAPPDATA\VoicePilot\launch.cmd" --live
 ```
 
 Potřebuje Gemini API klíč (`GEMINI_API_KEY` nebo `live_api_key_file`
@@ -234,6 +242,12 @@ powershell -ExecutionPolicy Bypass -File tools\build_installer.ps1
 
 Výsledek je `dist\voice-pilot-<verze>-setup.exe`. Potřebuje
 [Inno Setup 6](https://jrsoftware.org/isinfo.php) (`winget install JRSoftware.InnoSetup`).
+Skript sám stáhne přibalený Python a kola (včetně `google-genai`) a ověří,
+že mezi nimi živý režim nechybí.
+
+Před vydáním projdi [docs/RELEASE.md](docs/RELEASE.md) — obsahuje instalaci
+na čistém Windows bez systémového Pythonu a živý smoke check
+`run.py --live-check` / `run.py --live`.
 
 ## Známá omezení
 
