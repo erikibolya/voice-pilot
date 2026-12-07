@@ -1,8 +1,8 @@
 # Živý hovor — Gemini 4 Live + DeepSeek worker
 
-Stav: **první slice**. Hlasová vrstva a worker jsou hotové a testované;
-napojení do okna a přepínač v nastavení přijdou v dalším kroku. Zatím se
-spouští z terminálu přes `run.py --live`.
+Stav: **živý hovor jde z okna i z terminálu**. Hlasová vrstva, worker,
+tlačítko **Živý hovor** a nastavení Gemini Live jsou hotové a testované.
+Z terminálu se pořád dá použít `run.py --live`.
 
 ## Proč jiný režim
 
@@ -75,7 +75,11 @@ potvrzení a kliknutí na posunuté souřadnice se neprovede.
    .venv\Scripts\python.exe run.py --live
    ```
 
-## Co uslyšíš
+## Co uvidíš a uslyšíš
+
+V okně se po zapnutí **Živý hovor** objeví karta se stavem (poslouchám /
+přemýšlím / mluvím), průběžným přepisem tvé řeči a odpovědi a stavem
+workeru. V terminálu platí:
 
 - `ty: …` — průběžný přepis tvé řeči.
 - `pilot: …` — průběžný přepis odpovědi.
@@ -104,8 +108,8 @@ hovor ukončit, když ho nepotřebuješ.
   nemusí být úplný.
 - **Ozvěna.** Bez sluchátek může model slyšet sám sebe a přerušit se.
   AEC (echo cancellation) zatím není.
-- **Potvrzení** běží v terminálu (`a/N`). V okně ho nahradí stávající
-  Ctrl+Alt+Enter panel.
+- **Potvrzení.** V okně ho řeší `ConfirmBar` (Ctrl+Alt+Enter provede,
+  Ctrl+Alt+Esc zruší), v terminálu `a/N`.
 - **Jeden úkol najednou.** Když worker běží, druhý `delegate_task`
   vrátí `busy`.
 - **Jedna akce na krok.** Worker provede první akci z plánu, podívá se
@@ -116,16 +120,20 @@ hovor ukončit, když ho nepotřebuješ.
 
 ## Přepnutí zpět
 
-Živý režim je zatím jen CLI. Normální `run.py` bez přepínače používá
-dál Whisper + edge-tts. `voice_mode` v `config.json` je připravený pro
-budoucí přepínač v okně, ale zatím ho GUI nečte.
+Normální `run.py` bez přepínače používá dál Whisper + edge-tts. `F9`
+zůstává diktování; když zrovna běží živý hovor, F9 ho ukončí a přepne na
+diktování. `Ctrl+Alt+Esc` zruší běžící úkol workeru. Změny modelu, hlasu,
+jazyka a cesty ke klíči se dělají v **Nastavení → Živý hovor**.
 
 ## Testy
 
 ```bash
-.venv\Scripts\python.exe -m pytest tests/test_live.py -q
+.venv\Scripts\python.exe -m pytest tests/test_live.py tests/test_live_gui.py -q
 ```
 
 Pokrývají tvar nástrojů, přepis tool callu, doručení výsledku, worker
-loop, odmítnutí nevratné akce bez potvrzení a limit kroků. Skutečné
-připojení k Gemini a mikrofon se testují ručně přes `run.py --live`.
+loop, odmítnutí nevratné akce bez potvrzení a limit kroků. GUI testy
+navíc ověří zapnutí/vypnutí hovoru, úklid zvuku a vláken, chybějící klíč
+s přechodem na diktování, události okna, `Ctrl+Alt+Esc` a čekání na
+ConfirmBar. Skutečné připojení k Gemini a mikrofon se testují ručně přes
+`run.py --live`.
