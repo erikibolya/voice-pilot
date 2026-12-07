@@ -131,6 +131,27 @@ def test_prehravani_ztlumi_mikrofon_i_v_session():
     assert live._gated_mic(vzorek) == vzorek
 
 
+def test_mic_callback_posle_behem_prehravani_ticho():
+    """Skutečná cesta mikrofonu: callback nesmí poslat ozvěnu do Gemini."""
+    now = [0.0]
+    cfg = replace(Config(), live_echo_suppression="gate", live_echo_guard_ms=100)
+    live = LiveSession(cfg, delegate=FakeDelegate(), api_key="test")
+    live._echo = EchoGuard("gate", tail_ms=100, latency_ms=0, clock=lambda: now[0])
+    live._loop = FakeLoop()
+    live._queue = asyncio.Queue()
+    vzorek = b"\x01\x02" * FRAMES_IN
+
+    live._play(b"\x01\x02" * 24000)  # 1 s přehrávání
+    live._mic_callback(vzorek, 0, None, None)
+
+    assert live._queue.get_nowait() == b"\x00" * len(vzorek)
+
+    now[0] += 1.2  # přehrávání i dozvuk skončily
+    live._mic_callback(vzorek, 0, None, None)
+
+    assert live._queue.get_nowait() == vzorek
+
+
 # ------------------------------------------------------------ kontext
 
 
@@ -213,6 +234,39 @@ def test_go_away_zachova_handle_a_cekajici_vysledek():
     assert [r.id for r in nova.responses] == ["fc-1"]
     assert nova.responses[0].response["result"] == "Hotovo."
     assert live.pending_responses == []
+
+
+def test_reconnect_po_go_away_pouzije_handle_a_doruci_vysledek(monkeypatch):
+    """Celý reconnect loop: go_away → nová session s handlem → doručení."""
+    live = LiveSession(Config(), delegate=FakeDelegate(), api_key="test")
+    live._inflight = {"task-1": "fc-1", "task-2": "fc-2"}
+    hotovo = TaskHandle(id="task-1", instruction="x")
+    hotovo.result = WorkerResult(ok=True, summary="Hotovo po reconnectu.")
+    druha = ReconnectedSession(live)
+    client = FakeGenaiClient(
+        [GoingAwaySession(), druha],
+        on_connect=lambda count: live._on_worker_done(hotovo) if count == 2 else None,
+    )
+    monkeypatch.setattr("pilot.live.genai.Client", lambda **_kwargs: client)
+    monkeypatch.setattr(LiveSession, "_open_audio", lambda self: None)
+    events: list[dict] = []
+    live.on_event = events.append
+
+    asyncio.run(live._run())
+
+    assert client.connections == 2
+    # První session se otevírá bez handle, druhá už navazuje na nový handle.
+    assert client.configs[0].session_resumption.handle is None
+    assert client.configs[1].session_resumption.handle == "handle-po-go-away"
+    assert [e["resumed"] for e in events if e["type"] == "live_connected"] == [
+        False,
+        True,
+    ]
+    # Worker doběhl během reconnectu; výsledek se doručil až nové session.
+    assert [r.id for r in druha.responses] == ["fc-1"]
+    assert druha.responses[0].response["result"] == "Hotovo po reconnectu."
+    # Rozpracovaný úkol zůstal namapovaný i po přepnutí session.
+    assert live._inflight == {"task-2": "fc-2"}
 
 
 def test_dvacetiminutovy_hovor_udrzi_kontext_i_po_go_away():
@@ -383,6 +437,79 @@ class FakeSession:
 
     async def send_client_content(self, turns=None, turn_complete=True):
         self.content.append(turns)
+
+
+class FakeLoop:
+    """Synchronní náhrada event loopu pro test mikrofonního callbacku."""
+
+    def call_soon_threadsafe(self, callback, *args):
+        callback(*args)
+
+    def is_closed(self):
+        return False
+
+
+class GoingAwaySession(FakeSession):
+    """První session: pošle nový handle a hned potom `go_away`."""
+
+    async def receive(self):
+        yield types.LiveServerMessage(
+            session_resumption_update=types.LiveServerSessionResumptionUpdate(
+                new_handle="handle-po-go-away", resumable=True
+            )
+        )
+        yield types.LiveServerMessage(go_away=types.LiveServerGoAway())
+
+
+class ReconnectedSession(FakeSession):
+    """Druhá session: nechá doběhnout doručení výsledku, pak ukončí hovor."""
+
+    def __init__(self, live):
+        super().__init__()
+        self.live = live
+
+    async def receive(self):
+        await asyncio.sleep(0.02)
+        self.live._stop.set()
+        if False:  # async generator
+            yield None
+
+
+class FakeLiveApi:
+    def __init__(self, client):
+        self._client = client
+
+    def connect(self, model, config):
+        return self._client._connect(model, config)
+
+
+class FakeGenaiClient:
+    """Nahrazuje genai.Client: připojení se počítají a config se ukládá."""
+
+    def __init__(self, sessions, on_connect=None):
+        self.sessions = list(sessions)
+        self.on_connect = on_connect or (lambda _count: None)
+        self.configs: list[types.LiveConnectConfig] = []
+        self.connections = 0
+        self.aio = type("Aio", (), {"live": FakeLiveApi(self)})()
+
+    def _connect(self, _model, config):
+        self.connections += 1
+        self.configs.append(config)
+        session = self.sessions.pop(0)
+        self.on_connect(self.connections)
+        return _FakeContext(session)
+
+
+class _FakeContext:
+    def __init__(self, session):
+        self.session = session
+
+    async def __aenter__(self):
+        return self.session
+
+    async def __aexit__(self, *_exc):
+        return False
 
 
 def _wait(task: TaskHandle, timeout: float = 3.0) -> TaskHandle:

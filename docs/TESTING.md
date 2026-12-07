@@ -156,10 +156,12 @@ Projde mikrofon → Whisper → UI Automation → model → reproduktory a vypí
 | `auto` pozná sluchátka podle zařízení | `test_echo_rezim_auto_pozna_sluchatka` | reproduktory vs. headset |
 | Gate jde vypnout v configu | `test_echo_rezim_jde_vypnout_v_configu` | `live_echo_suppression=off` |
 | Session použije gate i pro skutečný mikrofon | `test_prehravani_ztlumi_mikrofon_i_v_session` | `_gated_mic` |
+| Mikrofonní callback pošle během přehrávání ticho | `test_mic_callback_posle_behem_prehravani_ticho` | skutečná cesta mikrofonu |
 | Kontext drží poslední kola | `test_conversation_memory_drzi_posledni_kola_a_umele_prehled` | `ConversationMemory` |
 | Dokončené kolo se uloží do kontextu | `test_turn_complete_ulozi_kolo_do_kontextu` | reconnect fallback |
 | Nová session bez handle dostane přehled | `test_nova_session_bez_handle_dostane_lokalni_kontext` | lokální kontext |
 | **`go_away` zachová handle a čekající výsledek** | `test_go_away_zachova_handle_a_cekajici_vysledek` | reconnect + pending FunctionResponse |
+| **Reconnect loop naváže handlem a doručí výsledek** | `test_reconnect_po_go_away_pouzije_handle_a_doruci_vysledek` | dvě připojení, mapování úkolů |
 | **20+ minutový hovor udrží kontext** | `test_dvacetiminutovy_hovor_udrzi_kontext_i_po_go_away` | handle po 15. minutě |
 
 Skutečné připojení k Gemini, mikrofon a český hlas se ověřují ručně:
