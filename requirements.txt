@@ -1,5 +1,6 @@
 faster-whisper
 edge-tts
+google-genai
 miniaudio
 mss
 numpy

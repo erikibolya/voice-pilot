@@ -5,6 +5,8 @@ Použití:
     python run.py                 # okno s ikonou v liště (výchozí)
     python run.py --cli           # terminálová smyčka
     python run.py --text          # bez mikrofonu, piš do terminálu
+    python run.py --live          # živý hovor přes Gemini 4 Live
+    python run.py --live-check    # zkontrolovat nastavení Gemini Live
     python run.py --look          # co je právě na obrazovce
     python run.py --say "text"    # vyzkoušet hlas
     python run.py --mic           # nahrát jednu větu a vypsat přepis
@@ -34,6 +36,10 @@ def main() -> int:
     parser.add_argument("--gui", action="store_true", help="okno (výchozí)")
     parser.add_argument("--cli", action="store_true", help="terminálová smyčka")
     parser.add_argument("--text", action="store_true", help="textový režim bez mikrofonu")
+    parser.add_argument("--live", action="store_true", help="živý hovor přes Gemini 4 Live")
+    parser.add_argument(
+        "--live-check", action="store_true", help="zkontrolovat nastavení Gemini Live"
+    )
     parser.add_argument("--look", action="store_true", help="popsat obrazovku")
     parser.add_argument("--say", metavar="TEXT", help="přečíst text nahlas")
     parser.add_argument("--mic", action="store_true", help="nahrát jednu větu")
@@ -84,6 +90,18 @@ def main() -> int:
 
         Speaker(cfg).say(args.say)
         return 0
+
+    if args.live_check:
+        from pilot.live import preflight
+
+        ok, detail = preflight(cfg)
+        print(detail)
+        return 0 if ok else 1
+
+    if args.live:
+        from pilot.live_app import run_live
+
+        return run_live(cfg)
 
     if args.look:
         from pilot.brain import Brain

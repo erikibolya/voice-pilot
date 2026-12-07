@@ -37,6 +37,19 @@ class Config:
     piper_model: str = ""  # cesta k .onnx, když je prázdná, použije se výchozí
     speech_rate: str = "+0%"
 
+    # --- Živý hovor: Gemini 4 Live ---
+    # "dictation" = starý režim (Whisper + edge-tts), "live" = Gemini Live
+    voice_mode: str = "dictation"
+    live_model: str = "gemini-4-live"
+    live_voice: str = "Zephyr"
+    live_language: str = "cs-CZ"
+    live_api_key_env: str = "GEMINI_API_KEY"
+    # volitelně cesta k souboru s klíčem mimo repo; má přednost před env
+    live_api_key_file: str = ""
+    # None = výchozí zařízení Windows
+    live_input_device: int | None = None
+    live_output_device: int | None = None
+
     # --- Oči: UI Automation ---
     # cist obrazovku ze screenshotu (vision) misto UI Automation
     use_vision: bool = True
