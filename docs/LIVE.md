@@ -1,9 +1,9 @@
 # Živý hovor — Gemini 4 Live + DeepSeek worker
 
-Stav: **živý hovor s potlačením ozvěny a obnovitelnou session**. Hlasová
-vrstva a worker jsou hotové a testované; napojení do okna a přepínač
-v nastavení přijdou v dalším kroku. Zatím se spouští z terminálu přes
-`run.py --live`.
+Stav: **živý hovor s lokálním VAD gate, potlačením ozvěny, odhadem ceny
+a obnovitelnou session**. Hlasová vrstva, worker, okno i přepínač
+v nastavení jsou hotové a testované. Spouští se z okna nebo z terminálu
+přes `run.py --live`.
 
 ## Proč jiný režim
 
@@ -43,6 +43,29 @@ Hlasový model **nikdy nekliká sám**. Dostane jen tři vysoké nástroje:
 Worker používá stávající `Brain.next_step` a `actions.execute`, takže
 platí všechny pojistky: prvky mají čísla, nevratné akce čekají na
 potvrzení a kliknutí na posunuté souřadnice se neprovede.
+
+## Soukromí: mikrofon se posílá do Google
+
+**Živý hovor posílá mikrofonní zvuk do Google.** Je to nutná součást
+Gemini Live: model běží v cloudu a bez audia by neslyšel. Zvuk se
+neukládá do repa ani do configu, ale odchází přes síť do Gemini API.
+
+Co se posílá a co ne:
+
+- Do Gemini jde jen **řeč** a krátký **pre-roll** (výchozí 300 ms) před
+  jejím začátkem, aby nezmizela první slabika.
+- **Ticho a nečinnost zůstávají lokálně.** Když mikrofon nic neslyší,
+  `MicGate` chunky zahodí a do sítě neposílá prázdná data. Neplatíš tedy
+  ticho a Google nedostane zvuk z místnosti, když nemluvíš.
+- Během přehrávání odpovědi mikrofon navíc ztlumí echo gate; do Gemini
+  jde ticho, aby model neslyšel sám sebe.
+- Dokud je spojení otevřené, je na obrazovce **trvalý indikátor
+  „LIVE · mikrofon → Google“** a v okně štítek `LIVE`. Zmizí, jakmile se
+  hovor ukončí nebo spojení spadne.
+
+Když nechceš, aby zvuk odcházel do cloudu, živý hovor nezapínej. Použij
+běžné diktování (`F9`): Whisper běží lokálně a edge-tts posílá do sítě
+jen text odpovědi.
 
 ## Nastavení
 
@@ -103,6 +126,60 @@ Chování se nastavuje v `config.json`:
 reproduktorech stále slyší sám sebe, zvyš ho (např. na `500`). Když je
 naopak mikrofon zbytečně dlouho zavřený, sniž ho.
 
+## Ticho se neposílá
+
+`MicGate` je lokální VAD přímo před odesláním do Gemini. Práh a pre-roll
+jsou v `config.json`:
+
+```json
+{
+  "live_mic_gate": true,
+  "live_mic_gate_threshold": 0.008,
+  "live_mic_preroll_ms": 300
+}
+```
+
+| Klíč | Význam |
+|---|---|
+| `live_mic_gate` | `true` (výchozí) zapne lokální gate. `false` pošle všechno včetně ticha. |
+| `live_mic_gate_threshold` | Normalizovaná hlasitost 0–1, od které jde o řeč. Vyšší = méně citlivé. |
+| `live_mic_preroll_ms` | Kolik zvuku před začátkem řeči se pošle, aby nezmizela první slabika. |
+
+Když je v místnosti hluk a gate se otevírá sám, zvyš práh. Když se
+naopak ztrácí začátek tichých vět, práh sniž nebo prodluž pre-roll.
+
+## Odhad ceny
+
+Gemini posílá v odpovědích `usage_metadata`. `CostMeter` z nich počítá
+orientační cenu hovoru: audio tokeny převede na minuty a vynásobí cenou
+za vstup a výstup. Odhad se zobrazuje v kartě živého hovoru a v trvalém
+indikátoru; po reconnectu nikdy neuskočí zpět.
+
+Ceny a tokenizaci lze upravit v `config.json`:
+
+```json
+{
+  "live_price_input_per_min": 0.005,
+  "live_price_output_per_min": 0.018,
+  "live_audio_tokens_per_second": 32
+}
+```
+
+Jde o **odhad**, ne o fakturu. Skutečná cena závisí na tarifu Google,
+poměru textu a audia a na tom, co Google započítá.
+
+## Když spojení selže
+
+- **Chybí klíč** — aplikace to pozná ještě před připojením, ukáže českou
+  hlášku a rovnou přepne na diktování.
+- **Neplatný nebo expirovaný klíč (auth 401/403)** — Live se ukončí bez
+  zbytečného opakování, zobrazí se česká hláška a zapne se
+  Whisper/edge-tts cesta.
+- **Výpadek sítě** — Live zkusí spojení obnovit; když se to opakovaně
+  nedaří, ukončí se, ukáže českou hlášku a přepne na diktování.
+
+Ve všech případech zůstává `F9` funkční a běžné diktování jede dál.
+
 ## Dlouhý hovor a obnovení
 
 Audio session Gemini má přibližně **15minutový limit**. Živý hovor to
@@ -136,8 +213,9 @@ Gemini 4 Live se platí za audio tokeny:
 | Výstup (mluvení) | $0,018 / min |
 
 Při 30 minutách aktivního hovoru denně to je řádově **$8–10 měsíčně**.
-Když mikrofon streamuje i ticho, platíš i ticho — proto se vyplatí
-hovor ukončit, když ho nepotřebuješ.
+Lokální gate posílá jen řeč, takže neplatíš ticho ani dlouhé pauzy.
+Aktuální odhad ceny hovoru vidíš v kartě živého hovoru a v indikátoru
+`LIVE`; počítá se z `usage_metadata` od Gemini.
 
 ## Omezení
 
@@ -173,7 +251,10 @@ jazyka a cesty ke klíči se dělají v **Nastavení → Živý hovor**.
 
 Pokrývají tvar nástrojů, přepis tool callu, doručení výsledku, worker
 loop, odmítnutí nevratné akce bez potvrzení, limit kroků, playback
-gating, reconnect na `go_away` s resumption handlem, doručení pending
-výsledků po reconnectu (právě jednou i při souběhu s dokončeným
-workerem) a kontext 20+ minutového hovoru. Skutečné
-připojení k Gemini a mikrofon se testují ručně přes `run.py --live`.
+gating, lokální VAD (ticho se neposílá, pre-roll se pošle), odhad ceny
+z `usage_metadata`, viditelný indikátor jen při připojení, pád na
+diktování při chybě klíče/auth/sítě, reconnect na `go_away`
+s resumption handlem, doručení pending výsledků po reconnectu (právě
+jednou i při souběhu s dokončeným workerem) a kontext 20+ minutového
+hovoru. Skutečné připojení k Gemini a mikrofon se testují ručně přes
+`run.py --live`.

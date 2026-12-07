@@ -16,7 +16,13 @@ import sounddevice as sd
 from . import actions, eyes
 from .actions import Action
 from .brain import Brain
-from .live import LiveError, LiveSession, preflight
+from .live import (
+    LiveError,
+    LiveSession,
+    classify_live_error,
+    friendly_live_error,
+    preflight,
+)
 from .stt import Mic, Transcriber
 from .tts import Speaker
 from .worker import Worker
@@ -66,6 +72,8 @@ class Engine:
         # Živý hovor. LiveSession vzniká až při zapnutí, Worker je jeden
         # a přežívá jednotlivé úkoly.
         self._live = None
+        self._live_fallback_lock = threading.Lock()
+        self._live_fallback_running = False
 
         # Kdo potvrzuje akce. Výchozí je "ne" — bez obsluhy se nic neprovede.
         self.confirmer: Callable[[str, bool], bool] = lambda popis, nebezpecna: False
@@ -155,7 +163,9 @@ class Engine:
                 except Exception:
                     pass
             self._emit({"type": "live", "on": False})
-            self._emit({"type": "live_error", "text": detail})
+            self._emit(
+                {"type": "live_error", "text": detail, "kind": "missing_key"}
+            )
             self._log(detail, "error")
             self._log("Přepínám na diktování — zmáčkni F9 a mluv.", "warn")
             self.start_dictation()
@@ -173,13 +183,17 @@ class Engine:
                 live.stop()
             except Exception:
                 pass
-            zprava = (
-                f"Živý hovor se nepodařilo spustit: {exc}"
-                if not isinstance(exc, LiveError)
-                else str(exc)
-            )
+            kind = classify_live_error(exc)
+            if kind in ("auth", "network"):
+                zprava = friendly_live_error(exc, kind)
+            elif isinstance(exc, LiveError):
+                zprava = str(exc)
+            else:
+                zprava = friendly_live_error(exc, kind)
             self._emit({"type": "live", "on": False})
-            self._emit({"type": "live_error", "text": zprava})
+            self._emit(
+                {"type": "live_error", "text": zprava, "kind": kind or "other"}
+            )
             self._log(zprava, "error")
             self._log("Přepínám na diktování — zmáčkni F9 a mluv.", "warn")
             self.start_dictation()
@@ -247,6 +261,10 @@ class Engine:
             if value in ("error", "fatal") and detail:
                 self._log(f"Gemini Live: {detail}", "error")
             self._emit(payload)
+            if value == "fatal":
+                self._schedule_live_fallback(
+                    str(payload.get("kind") or "other"), detail
+                )
             return
 
         if kind == "live_connected":
@@ -274,6 +292,45 @@ class Engine:
             return
 
         self._emit(payload)
+
+    def _schedule_live_fallback(self, kind: str, detail: str = "") -> None:
+        """Po trvalé chybě ukončí Live a přepne na Whisper/edge-tts.
+
+        Běží v samostatném vlákně: událost `fatal` vzniká ve vlákně Gemini
+        Live a `stop_live()` na něj čeká, takže by se z něj nesměl volat
+        přímo (uváznul by sám na sobě).
+        """
+        with self._live_fallback_lock:
+            if self._live_fallback_running:
+                return
+            self._live_fallback_running = True
+
+        zprava = (detail or "").strip() or friendly_live_error(kind=kind)
+        if "Přepínám na diktování" not in zprava:
+            zprava = (
+                f"{zprava} Přepínám na diktování (Whisper + edge-tts); "
+                "zmáčkni F9 a mluv."
+            )
+
+        def work() -> None:
+            try:
+                self.stop_live()
+            except Exception as exc:
+                self._log(f"Živý hovor se neuklidil čistě: {exc}", "warn")
+            try:
+                self.start_dictation()
+            except Exception as exc:
+                self._log(f"Diktování se nepodařilo zapnout: {exc}", "error")
+            # Chybu posíláme až nakonec, aby ji případné `live: off`
+            # nepřepsalo zpátky na „Vypnuto“.
+            self._emit({"type": "live_error", "text": zprava, "kind": kind})
+            self._log(zprava, "error")
+            with self._live_fallback_lock:
+                self._live_fallback_running = False
+
+        threading.Thread(
+            target=work, daemon=True, name="live-fallback"
+        ).start()
 
     def _on_worker_event(self, payload: dict) -> None:
         status = payload.get("status")

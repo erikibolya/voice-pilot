@@ -235,6 +235,21 @@ QPushButton#LiveButton[live="on"] {{
     font-size: 11px;
     font-weight: 600;
 }}
+#LiveBadge {{
+    color: #ffffff;
+    background: {c['danger']};
+    border-radius: 9px;
+    padding: 3px 9px;
+    font-size: 10px;
+    font-weight: 700;
+    letter-spacing: .8px;
+}}
+#LiveCost {{
+    color: {c['warn']};
+    font-size: 11px;
+    font-weight: 600;
+    padding-right: 8px;
+}}
 #LiveHeard {{
     color: {c['muted']};
     font-size: 13px;

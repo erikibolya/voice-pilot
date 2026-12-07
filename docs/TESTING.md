@@ -156,7 +156,18 @@ Projde mikrofon → Whisper → UI Automation → model → reproduktory a vypí
 | `auto` pozná sluchátka podle zařízení | `test_echo_rezim_auto_pozna_sluchatka` | reproduktory vs. headset |
 | Gate jde vypnout v configu | `test_echo_rezim_jde_vypnout_v_configu` | `live_echo_suppression=off` |
 | Session použije gate i pro skutečný mikrofon | `test_prehravani_ztlumi_mikrofon_i_v_session` | `_gated_mic` |
-| Mikrofonní callback pošle během přehrávání ticho | `test_mic_callback_posle_behem_prehravani_ticho` | skutečná cesta mikrofonu |
+| Mikrofonní callback během přehrávání nepošle ticho | `test_mic_callback_behem_prehravani_neposle_ticho` | soukromí i cena |
+| **Ticho se do Gemini neposílá, řeč má pre-roll** | `test_mic_gate_ticho_neposila_a_pred_rec_drzi_preroll` | lokální VAD |
+| VAD jde vypnout v configu | `test_mic_gate_jde_vypnout` | `live_mic_gate` |
+| **Nečinný mikrofon neposílá žádný chunk** | `test_session_behem_ticha_neposle_zadny_chunk` | skutečná cesta mikrofonu |
+| Odhad ceny z `usage_metadata` | `test_cost_meter_pocita_cenu_z_usage_metadata` | vstup i výstup |
+| Odhad po reconnectu neklesne | `test_cost_meter_po_reconnectu_neuskoci_zpet` | nová session |
+| Session pošle událost s cenou | `test_live_session_posle_cenu_z_usage_metadata` | `live_cost` |
+| Chyba klíče/sítě se pozná a hlásí česky | `test_classify_live_error_pozna_klic_a_sit` | `auth` / `network` |
+| Auth chyba při startu přepne na diktování | `test_start_s_neplatnym_klicem_prepne_na_diktovani` | fallback |
+| **Síťový výpadek přepne na diktování** | `test_network_fatal_prepne_na_diktovani` | fallback s hláškou |
+| Indikátor LIVE svítí jen při připojení | `test_okno_ukaze_live_indikator_jen_pri_pripojeni_a_cenu` | okno + cena |
+| Overlay indikátor zmizí po odpojení | `test_overlay_indikator_sviti_jen_pri_pripojeni` | trvalý štítek |
 | Kontext drží poslední kola | `test_conversation_memory_drzi_posledni_kola_a_umele_prehled` | `ConversationMemory` |
 | Dokončené kolo se uloží do kontextu | `test_turn_complete_ulozi_kolo_do_kontextu` | reconnect fallback |
 | Nová session bez handle dostane přehled | `test_nova_session_bez_handle_dostane_lokalni_kontext` | lokální kontext |

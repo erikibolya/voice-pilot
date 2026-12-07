@@ -19,11 +19,15 @@ from pilot.actions import Action, Plan
 from pilot.config import Config
 from pilot.live import (
     ConversationMemory,
+    CostMeter,
     EchoGuard,
     FRAMES_IN,
     LiveSession,
+    MicGate,
     _append_transcript,
+    classify_live_error,
     delegate_tool,
+    friendly_live_error,
     resolve_api_key,
     resolve_echo_mode,
 )
@@ -42,6 +46,12 @@ def test_live_defaults_sedí():
     assert cfg.live_api_key_file == ""
     assert cfg.live_echo_suppression == "auto"
     assert cfg.live_echo_guard_ms == 350
+    assert cfg.live_mic_gate is True
+    assert cfg.live_mic_gate_threshold == 0.008
+    assert cfg.live_mic_preroll_ms == 300
+    assert cfg.live_price_input_per_min == 0.005
+    assert cfg.live_price_output_per_min == 0.018
+    assert cfg.live_audio_tokens_per_second == 32
 
 
 def test_append_transcript_umi_kousky_i_celou_vetu():
@@ -131,8 +141,8 @@ def test_prehravani_ztlumi_mikrofon_i_v_session():
     assert live._gated_mic(vzorek) == vzorek
 
 
-def test_mic_callback_posle_behem_prehravani_ticho():
-    """Skutečná cesta mikrofonu: callback nesmí poslat ozvěnu do Gemini."""
+def test_mic_callback_behem_prehravani_neposle_ticho():
+    """Skutečná cesta mikrofonu: ozvěna ani ticho se do Gemini neposílají."""
     now = [0.0]
     cfg = replace(Config(), live_echo_suppression="gate", live_echo_guard_ms=100)
     live = LiveSession(cfg, delegate=FakeDelegate(), api_key="test")
@@ -144,12 +154,149 @@ def test_mic_callback_posle_behem_prehravani_ticho():
     live._play(b"\x01\x02" * 24000)  # 1 s přehrávání
     live._mic_callback(vzorek, 0, None, None)
 
-    assert live._queue.get_nowait() == b"\x00" * len(vzorek)
+    assert live._queue.empty(), "během přehrávání se nemá posílat ani ticho"
 
     now[0] += 1.2  # přehrávání i dozvuk skončily
     live._mic_callback(vzorek, 0, None, None)
 
     assert live._queue.get_nowait() == vzorek
+
+
+# --------------------------------------------------------------- VAD
+
+
+def _ticho() -> bytes:
+    return b"\x00\x00" * FRAMES_IN
+
+
+def _rec() -> bytes:
+    # int16 0x1000 = 4096, normalizovaně ~0,125 — nad prahem 0,008
+    return b"\x00\x10" * FRAMES_IN
+
+
+def test_mic_gate_ticho_neposila_a_pred_rec_drzi_preroll():
+    gate = MicGate(enabled=True, threshold=0.008, preroll_ms=100)
+
+    for _ in range(10):
+        assert gate.process(_ticho()) == []
+
+    out = gate.process(_rec())
+
+    assert len(out) == 6, "100 ms pre-roll (5 chunků) + první řeč"
+    assert out[-1] == _rec()
+    assert all(chunk == _ticho() for chunk in out[:-1])
+    assert gate.preroll_bytes == 0
+
+    for _ in range(20):
+        assert gate.process(_ticho()) == [], "po řeči se ticho zase neposílá"
+
+
+def test_mic_gate_jde_vypnout():
+    gate = MicGate(enabled=False)
+
+    assert gate.process(_ticho()) == [_ticho()]
+    assert gate.process(_rec()) == [_rec()]
+
+
+def test_session_behem_ticha_neposle_zadny_chunk():
+    cfg = replace(Config(), live_mic_gate=True, live_mic_preroll_ms=100)
+    live = LiveSession(cfg, delegate=FakeDelegate(), api_key="test")
+    live._echo = EchoGuard("off")
+    live._loop = FakeLoop()
+    live._queue = asyncio.Queue()
+
+    for _ in range(30):
+        live._mic_callback(_ticho(), 0, None, None)
+
+    assert live._queue.empty(), "nečinný mikrofon se nesmí streamovat do Google"
+
+    live._mic_callback(_rec(), 0, None, None)
+
+    odeslane = []
+    while not live._queue.empty():
+        odeslane.append(live._queue.get_nowait())
+    assert len(odeslane) == 6
+    assert all(chunk == _ticho() for chunk in odeslane[:-1])
+    assert odeslane[-1] == _rec()
+
+    for _ in range(10):
+        live._mic_callback(_ticho(), 0, None, None)
+
+    assert live._queue.empty(), "ani ticho po řeči se nemá posílat"
+
+
+# ------------------------------------------------------------ cena
+
+
+def test_cost_meter_pocita_cenu_z_usage_metadata():
+    meter = CostMeter(
+        input_per_min=0.005, output_per_min=0.018, tokens_per_second=32
+    )
+
+    first = meter.update(
+        types.UsageMetadata(prompt_token_count=9600, response_token_count=1600)
+    )
+
+    assert first.input_tokens == 9600
+    assert first.output_tokens == 1600
+    assert first.usd == pytest.approx(0.040)
+    assert "0,040" in first.text()
+
+    second = meter.update(
+        types.UsageMetadata(prompt_token_count=19200, response_token_count=3200)
+    )
+
+    assert second.usd == pytest.approx(0.080), "cena má růst s dalšími tokeny"
+    assert second.usd > first.usd
+
+
+def test_cost_meter_po_reconnectu_neuskoci_zpet():
+    meter = CostMeter(input_per_min=0.005, output_per_min=0.018)
+    meter.update(types.UsageMetadata(prompt_token_count=9600, response_token_count=0))
+
+    # Nová session začne čítače od nuly; odhad nesmí klesnout.
+    cost = meter.update(
+        types.UsageMetadata(prompt_token_count=0, response_token_count=0)
+    )
+
+    assert cost.input_tokens == 9600
+
+
+def test_live_session_posle_cenu_z_usage_metadata():
+    udalosti: list[dict] = []
+    live = LiveSession(
+        Config(), delegate=FakeDelegate(), on_event=udalosti.append, api_key="test"
+    )
+    message = types.LiveServerMessage(
+        usage_metadata=types.UsageMetadata(
+            prompt_token_count=9600, response_token_count=1600
+        )
+    )
+
+    asyncio.run(live._handle_server_message(None, message))
+
+    ceny = [u for u in udalosti if u.get("type") == "live_cost"]
+    assert ceny, "usage metadata se má promítnout do události live_cost"
+    assert ceny[-1]["usd"] == pytest.approx(0.040)
+    assert "0,040" in ceny[-1]["text"]
+
+
+# ------------------------------------------------------ chyby a fallback
+
+
+def test_classify_live_error_pozna_klic_a_sit():
+    class AuthError(Exception):
+        status_code = 401
+
+    class NetworkError(Exception):
+        pass
+
+    assert classify_live_error(AuthError("invalid api key")) == "auth"
+    assert classify_live_error(NetworkError("connection reset by peer")) == "network"
+    assert classify_live_error(ValueError("něco jiného")) == "other"
+
+    assert "API klíč" in friendly_live_error(kind="auth")
+    assert "internet" in friendly_live_error(kind="network")
 
 
 # ------------------------------------------------------------ kontext

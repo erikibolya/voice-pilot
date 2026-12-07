@@ -52,6 +52,19 @@ LIVE_STATE_TEXT = {
     "fatal": "Spojení selhalo",
 }
 
+LIVE_COST_INITIAL = "Odhad ceny: $0,000"
+
+# Stavy, kdy spojení s Gemini Live neběží. Indikátor musí v tu chvíli zmizet.
+LIVE_DISCONNECTED_STATES = {
+    "connecting",
+    "reconnecting",
+    "resuming",
+    "resuming_failed",
+    "idle",
+    "error",
+    "fatal",
+}
+
 
 class MainWindow(QMainWindow):
     update_ready = Signal(object, str)
@@ -68,10 +81,12 @@ class MainWindow(QMainWindow):
         self._allow_close = False
         self._update = None
         self._live_on = False
+        self._live_connected = False
         self._live_failed = False
         self._live_event_seen = False
         self._live_heard_text = ""
         self._live_answer_text = ""
+        self._live_cost_text = LIVE_COST_INITIAL
 
         self.setWindowTitle("voice-pilot")
         self.setWindowIcon(app_icon())
@@ -137,6 +152,15 @@ class MainWindow(QMainWindow):
         self.update_badge.setProperty("kind", "accent")
         self.update_badge.hide()
         layout.addWidget(self.update_badge)
+
+        self.live_badge = QLabel("LIVE")
+        self.live_badge.setObjectName("LiveBadge")
+        self.live_badge.setToolTip(
+            "Živý hovor běží: mikrofon se posílá do Google Gemini. "
+            "Ticho se neposílá."
+        )
+        self.live_badge.hide()
+        layout.addWidget(self.live_badge)
 
         self.theme_button = self._icon_button("☀", "Přepnout světlý/tmavý režim")
         self.theme_button.clicked.connect(self.toggle_theme)
@@ -245,6 +269,13 @@ class MainWindow(QMainWindow):
         live_title.setObjectName("LiveTitle")
         live_head.addWidget(live_title)
         live_head.addStretch(1)
+        self.live_cost = QLabel(LIVE_COST_INITIAL)
+        self.live_cost.setObjectName("LiveCost")
+        self.live_cost.setToolTip(
+            "Orientační odhad z usage metadata Gemini (audio vstup a výstup). "
+            "Skutečná cena se může lišit."
+        )
+        live_head.addWidget(self.live_cost)
         self.live_status = QLabel("Vypnuto")
         self.live_status.setObjectName("LiveStatus")
         live_head.addWidget(self.live_status)
@@ -394,12 +425,34 @@ class MainWindow(QMainWindow):
             self._live_event_seen = True
             self._set_live(bool(payload.get("on")))
 
+        elif kind == "live_connected":
+            self._live_event_seen = True
+            self.live_card.show()
+            self._set_live_connected(True)
+            self.live_status.setText(LIVE_STATE_TEXT["listening"])
+            self.live_error.hide()
+            self._log(
+                f"Gemini Live připojen ({payload.get('model', '')}); "
+                "mikrofon se posílá do Google."
+            )
+
+        elif kind == "live_cost":
+            text = payload.get("text") or _format_cost(payload.get("usd", 0.0))
+            self._live_cost_text = text
+            self.live_cost.setText(text)
+            self.live_card.show()
+
         elif kind == "live_error":
             text = payload.get("text", "")
+            kind_chyby = payload.get("kind", "")
             self._live_failed = True
+            self._set_live_connected(False)
             self.live_card.show()
             self.live_status.setText("Chyba")
-            self.worker_label.setText("Agent: čeká na klíč")
+            if kind_chyby == "missing_key":
+                self.worker_label.setText("Agent: čeká na klíč")
+            elif kind_chyby in ("auth", "network"):
+                self.worker_label.setText("Agent: přepnuto na diktování")
             if text:
                 # víceřádkovou nápovědu z preflightu zobraz jako jeden
                 # zabalený odstavec, ať se ve kartě nic neořízne
@@ -416,6 +469,10 @@ class MainWindow(QMainWindow):
             self.live_status.setText(LIVE_STATE_TEXT.get(value, value))
             if detail:
                 self.live_status.setToolTip(detail)
+            if value in LIVE_DISCONNECTED_STATES:
+                self._set_live_connected(False)
+            elif value in ("listening", "speaking") and self._live_on:
+                self._set_live_connected(True)
 
         elif kind == "heard_delta":
             self.live_card.show()
@@ -552,16 +609,25 @@ class MainWindow(QMainWindow):
         self.live_card.show()
 
         if on:
+            self._set_live_connected(False)
             self.live_status.setText("Připojuji…")
             self.live_error.hide()
             self._live_heard_text = ""
             self._live_answer_text = ""
+            self._live_cost_text = LIVE_COST_INITIAL
+            self.live_cost.setText(LIVE_COST_INITIAL)
             self.live_heard.setText("Ty: …")
             self.live_answer.setText("Pilot: …")
             self.worker_label.setText("Agent: připraven")
-        elif not keep_status:
-            self.live_status.setText("Vypnuto")
-            self.live_error.hide()
+        else:
+            self._set_live_connected(False)
+            if not keep_status:
+                self.live_status.setText("Vypnuto")
+                self.live_error.hide()
+
+    def _set_live_connected(self, connected: bool) -> None:
+        self._live_connected = bool(connected)
+        self.live_badge.setVisible(self._live_connected)
 
     def _on_ask(self) -> None:
         text = self.ask_input.text().strip()
@@ -729,6 +795,10 @@ class MainWindow(QMainWindow):
 def _short(text: str, limit: int) -> str:
     text = " ".join((text or "").split())
     return text if len(text) <= limit else text[: limit - 1] + "…"
+
+
+def _format_cost(usd: float) -> str:
+    return f"Odhad ceny: ${float(usd or 0.0):.3f}".replace(".", ",")
 
 
 def _worker_status_text(payload: dict) -> str:
