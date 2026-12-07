@@ -256,10 +256,11 @@ class LiveSession:
     def stop(self) -> None:
         self._stop.set()
         loop = self._loop
-        if loop is not None:
+        task = self._main_task
+        if loop is not None and task is not None and not loop.is_closed():
             try:
-                asyncio.run_coroutine_threadsafe(self._shutdown(), loop)
-            except Exception:
+                loop.call_soon_threadsafe(task.cancel)
+            except RuntimeError:
                 pass
         if self._thread is not None:
             self._thread.join(timeout=6)
@@ -358,11 +359,6 @@ class LiveSession:
                 queue.get_nowait()
             except asyncio.QueueEmpty:
                 break
-
-    async def _shutdown(self) -> None:
-        task = self._main_task
-        if task is not None and not task.done():
-            task.cancel()
 
     async def _send_text(self, text: str) -> None:
         session = self._session
