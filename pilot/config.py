@@ -50,6 +50,14 @@ class Config:
     live_input_device: int | None = None
     live_output_device: int | None = None
 
+    # --- Živý hovor: ozvěna z reproduktorů ---
+    # "gate" = během přehrávání se mikrofon ztlumí (reproduktory),
+    # "off"  = mikrofon jde dál (sluchátka s vlastním AEC, funguje barge-in),
+    # "auto" = podle názvu výstupního zařízení pozná sluchátka a vypne gate.
+    live_echo_suppression: str = "auto"
+    # jak dlouho po konci přehrávání držet mikrofon ztlumený (doznění místnosti)
+    live_echo_guard_ms: int = 350
+
     # --- Oči: UI Automation ---
     # cist obrazovku ze screenshotu (vision) misto UI Automation
     use_vision: bool = True
