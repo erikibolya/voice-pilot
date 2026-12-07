@@ -160,14 +160,15 @@ hovor ukončit, když ho nepotřebuješ.
 
 ## Přepnutí zpět
 
-Živý režim je zatím jen CLI. Normální `run.py` bez přepínače používá
-dál Whisper + edge-tts. `voice_mode` v `config.json` je připravený pro
-budoucí přepínač v okně, ale zatím ho GUI nečte.
+Normální `run.py` bez přepínače používá dál Whisper + edge-tts. `F9`
+zůstává diktování; když zrovna běží živý hovor, F9 ho ukončí a přepne na
+diktování. `Ctrl+Alt+Esc` zruší běžící úkol workeru. Změny modelu, hlasu,
+jazyka a cesty ke klíči se dělají v **Nastavení → Živý hovor**.
 
 ## Testy
 
 ```bash
-.venv\Scripts\python.exe -m pytest tests/test_live.py -q
+.venv\Scripts\python.exe -m pytest tests/test_live.py tests/test_live_gui.py -q
 ```
 
 Pokrývají tvar nástrojů, přepis tool callu, doručení výsledku, worker

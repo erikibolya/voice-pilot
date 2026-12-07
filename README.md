@@ -97,13 +97,18 @@ DIKTUJI — je vidět, že mikrofon poslouchá, i když se nedíváš do okna.
 
 Pípnutí označuje začátek a konec nahrávání, takže se nemusíš dívat do okna.
 
-## Živý hovor (experiment)
+## Živý hovor
 
 Vedle diktování je připravený **živý režim**: mikrofon → Gemini 4 Live →
 hlas, a příkazy předává DeepSeek/OpenCode workerovi. Hlasový model sám
 nekliká; worker používá stávající UI Automation a potvrzení.
 
-Zatím se spouští z terminálu:
+V okně ho zapneš tlačítkem **Živý hovor**. Karta pod ním ukazuje stav
+(poslouchám / přemýšlím / mluvím), průběžný přepis tvé řeči i odpovědi a
+stav workeru. Nevratné akce dál čekají na ConfirmBar, `Ctrl+Alt+Esc`
+zruší běžící úkol a `F9` zůstává diktování.
+
+Z terminálu jde pořád spustit:
 
 ```bash
 run.py --live-check     # ověří klíč a model
@@ -111,7 +116,9 @@ run.py --live           # živý hovor
 ```
 
 Potřebuje Gemini API klíč (`GEMINI_API_KEY` nebo `live_api_key_file`
-v `config.json`). Architektura, cena a omezení jsou v
+v `config.json`). Model, hlas, jazyk a cestu ke klíči nastavíš v
+**Nastavení → Živý hovor**. Samotný klíč se do `config.json` ani do logu
+neukládá. Architektura, cena a omezení jsou v
 [docs/LIVE.md](docs/LIVE.md).
 
 ## Klikání s potvrzením
@@ -242,12 +249,11 @@ Výsledek je `dist\voice-pilot-<verze>-setup.exe`. Potřebuje
 
 ## Co dál
 
-**Hotové:** koukání, mluvení, klikání s potvrzením, živý hovor z CLI
-(experiment).
+**Hotové:** koukání, mluvení, klikání s potvrzením, živý hovor z okna
+i z CLI, nastavení Gemini Live.
 
 **Zbývá:**
 
-- **Přepínač živého hovoru v okně** — teď se pouští jen `run.py --live`.
 - **Prohlížeče.** Chrome vydá jen dokument a hlavní odkazy, ne celý obsah
   stránky. Plnohodnotné čtení přijde přes DevTools Protocol.
 - **Streamování odpovědi modelu** — mluvit už u první věty by ušetřilo
