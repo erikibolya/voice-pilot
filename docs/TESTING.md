@@ -151,6 +151,17 @@ Projde mikrofon → Whisper → UI Automation → model → reproduktory a vypí
 | Worker se zastaví po rozpočtu kroků | `test_worker_se_zastavi_po_rozpoctu_kroku` | `max_steps` |
 | Worker odmítne druhý úkol současně | `test_worker_odmitne_druhy_ukol_soucasne` | `busy` |
 | Status a zrušení úkolu | `test_worker_status_a_cancel` | `get_task_status` / `cancel_task` |
+| Tlačítko Živý hovor zapne a vypne režim | `test_tlacitko_zivy_hovor_zapina_a_vypina` | stav tlačítka i karty |
+| **GUI zapne a vypne živý hovor a uklidí zvuk i vlákna** | `test_engine_zapne_a_vypne_live_a_uklidi_vse` | fake `LiveSession`, žádné otevřené streamy |
+| Start bez klíče vrátí srozumitelnou chybu a diktování | `test_start_bez_klice_ukaze_chybu_a_prepne_na_diktovani` | žádný klíč se neloguje |
+| **Ctrl+Alt+Esc zruší běžící úkol živého hovoru** | `test_ctrl_alt_esc_zrusi_bezici_live_ukol` | přes `Engine.abort` a worker |
+| **F9 zůstává diktování** | `test_f9_diktovani_zustava_stejne` | živý režim se nezapne |
+| Worker shutdown zastaví a připojí vlákno | `test_worker_shutdown_zastavi_a_pripoji_vlakno` | žádné visící vlákno |
+| Okno ukáže stavy, přepisy a stav workeru | `test_okno_ukaze_stavy_prepisy_a_worker` | listening / speaking / thinking |
+| Okno ukáže chybějící klíč česky | `test_okno_ukaze_chybejici_klic_cesky` | `live_error` |
+| Nastavení uloží live model, hlas, jazyk i cestu | `test_nastaveni_uloci_live_udaje_bez_klice` | jen env název / cesta, žádný klíč |
+| **Vložený samotný klíč se neuloží** | `test_nastaveni_odmitne_vlozeny_surovy_klic` | varování a žádný zápis |
+| **Nevratná akce čeká na ConfirmBar** | `test_nevratna_akce_ceka_na_confirm_bar` | skutečný `Worker` + `ConfirmBar` |
 
 Skutečné připojení k Gemini, mikrofon, ozvěna a český hlas se ověřují
 ručně:

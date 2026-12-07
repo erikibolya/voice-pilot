@@ -54,6 +54,9 @@ def run(cfg) -> int:
     confirmer = Confirmer()
     bar = ConfirmBar(confirmer)  # noqa: F841 — drží se, dokud běží aplikace
     engine.confirmer = confirmer.ask
+    engine.cancel_confirmation = (
+        lambda: confirmer.answer(False) if confirmer.pending else None
+    )
 
     # --- klávesa: drží se, po puštění se přestane nahrávat -----------------
     keys = HotkeyBridge()
@@ -72,10 +75,17 @@ def run(cfg) -> int:
     keys.cancel.connect(zrus)
 
     diktovani = {"zapnuto": False}
+    zivy = {"zapnuto": False}
 
     def prekryvy(payload: dict) -> None:
         """Překryvy se řídí stavem, ne vstupní cestou — platí i pro tlačítko."""
         typ = payload.get("type")
+
+        if typ == "live":
+            zivy["zapnuto"] = bool(payload.get("on"))
+            if zivy["zapnuto"]:
+                overlays.end_dictation()
+            return
 
         if typ == "dictation":
             diktovani["zapnuto"] = bool(payload.get("on"))
@@ -91,6 +101,12 @@ def run(cfg) -> int:
 
         if typ == "state":
             stav = payload.get("value")
+            if zivy["zapnuto"]:
+                # Živý hovor má vlastní audio i vlastní štítek; pruh
+                # „DIKTUJI“ by tady lhal. Rám ovládání řeší control výš.
+                overlays.end_dictation()
+                return
+
             if not diktovani["zapnuto"]:
                 if stav == "listening":
                     overlays.begin_dictation()
@@ -230,5 +246,29 @@ def _demo_state(window) -> None:
             ),
         }
     )
-    window.receive({"type": "state", "value": "idle", "detail": ""})
-    window.receive({"type": "log", "text": "Připraven."})
+
+    # Ukázka živého hovoru: přepisy po kouscích a stav workeru.
+    window.receive({"type": "live", "on": True})
+    window.receive(
+        {
+            "type": "heard",
+            "text": "Otevři složku s fakturami a zjisti, kolik tam je souborů.",
+        }
+    )
+    window.receive(
+        {
+            "type": "answer",
+            "text": "Dívám se do složky Faktury, hned to zjistím.",
+        }
+    )
+    window.receive(
+        {
+            "type": "worker",
+            "status": "running",
+            "step": 2,
+            "detail": "procházím soubory",
+        }
+    )
+    window.receive({"type": "live_state", "value": "speaking"})
+    window.receive({"type": "state", "value": "speaking", "detail": ""})
+    window.receive({"type": "log", "text": "Živý hovor zapnutý (gemini-4-live)."})
