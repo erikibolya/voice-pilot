@@ -249,6 +249,11 @@ QPushButton#LiveButton[live="on"] {{
     font-size: 12px;
     font-weight: 600;
 }}
+#LiveError {{
+    color: {c['danger']};
+    font-size: 12px;
+    font-weight: 600;
+}}
 
 #SectionTitle {{
     color: {c['muted']};

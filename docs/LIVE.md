@@ -108,8 +108,8 @@ hovor ukončit, když ho nepotřebuješ.
   nemusí být úplný.
 - **Ozvěna.** Bez sluchátek může model slyšet sám sebe a přerušit se.
   AEC (echo cancellation) zatím není.
-- **Potvrzení** běží v terminálu (`a/N`). V okně ho nahradí stávající
-  Ctrl+Alt+Enter panel.
+- **Potvrzení.** V okně ho řeší `ConfirmBar` (Ctrl+Alt+Enter provede,
+  Ctrl+Alt+Esc zruší), v terminálu `a/N`.
 - **Jeden úkol najednou.** Když worker běží, druhý `delegate_task`
   vrátí `busy`.
 - **Jedna akce na krok.** Worker provede první akci z plánu, podívá se

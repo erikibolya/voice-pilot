@@ -373,8 +373,98 @@ def test_okno_ukaze_chybejici_klic_cesky(cfg, monkeypatch):
             }
         )
         assert window.live_status.text() == "Chyba"
+        assert "Gemini API klíč" in window.live_error.text()
         assert "Gemini API klíč" in window.log_label.text()
     finally:
+        window.really_quit()
+        app.processEvents()
+
+
+def test_klik_bez_klice_ukaze_chybu_a_necha_diktovani(cfg, monkeypatch):
+    """Skutečné tlačítko: bez klíče zůstane vidět česká chyba a F9 jede dál."""
+    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
+    for jmeno in ("GEMINI_API_KEY", "GOOGLE_API_KEY"):
+        monkeypatch.delenv(jmeno, raising=False)
+
+    vytvoreno: dict = {}
+
+    class FakeDictation:
+        def __init__(self, cfg, on_utterance, on_level=None):
+            self.started = False
+            self.stopped = False
+            vytvoreno["session"] = self
+
+        def start(self):
+            self.started = True
+
+        def stop(self):
+            self.stopped = True
+
+    monkeypatch.setattr("pilot.dictation.DictationSession", FakeDictation)
+
+    from pilot.ui.window import MainWindow
+
+    app = _qt()
+    engine = _engine(cfg)
+    window = MainWindow(cfg, engine)
+    engine.on_event = window.receive
+
+    try:
+        window.live_button.click()
+
+        assert engine.live_running is False
+        assert engine.diktuje is True, "bez klíče se má přepnout na diktování"
+        assert vytvoreno["session"].started is True
+        assert window.live_button.property("live") == "off"
+        assert window.live_status.text() == "Chyba", (
+            "chyba se nesmí hned přepsat na Vypnuto"
+        )
+        assert "Gemini API klíč" in window.live_error.text()
+        assert window.live_error.isHidden() is False
+    finally:
+        engine.shutdown()
+        window.really_quit()
+        app.processEvents()
+
+
+def test_klik_zivy_hovor_spusti_a_uklidi(tmp_path, monkeypatch):
+    """Tlačítko projde celým enginem: start, stav poslouchám, stop, úklid."""
+    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
+    cfg = replace(Config(), live_api_key_file=str(_key_file(tmp_path)))
+    drzak: dict = {}
+    worker_drzak: dict = {}
+    engine = _engine(cfg, None, drzak, worker_drzak)
+
+    from pilot.ui.window import MainWindow
+
+    app = _qt()
+    window = MainWindow(cfg, engine)
+    engine.on_event = window.receive
+
+    try:
+        window.live_button.click()
+
+        live = drzak["live"]
+        assert engine.live_running is True
+        assert live.audio_open is True
+        assert window.live_button.property("live") == "on"
+        assert "Poslouchám" in window.live_status.text(), (
+            "po připojení nesmí zůstat Připojuji"
+        )
+
+        window.live_button.click()
+
+        assert engine.live_running is False
+        assert live.stopped is True
+        assert live.audio_open is False
+        assert worker_drzak["worker"].shutdown_called is True
+        assert window.live_button.property("live") == "off"
+        assert window.live_status.text() == "Vypnuto"
+        assert not any(
+            t.name == live.thread_name and t.is_alive() for t in threading.enumerate()
+        )
+    finally:
+        engine.shutdown()
         window.really_quit()
         app.processEvents()
 

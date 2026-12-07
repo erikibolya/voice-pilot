@@ -159,6 +159,8 @@ Projde mikrofon → Whisper → UI Automation → model → reproduktory a vypí
 | Worker shutdown zastaví a připojí vlákno | `test_worker_shutdown_zastavi_a_pripoji_vlakno` | žádné visící vlákno |
 | Okno ukáže stavy, přepisy a stav workeru | `test_okno_ukaze_stavy_prepisy_a_worker` | listening / speaking / thinking |
 | Okno ukáže chybějící klíč česky | `test_okno_ukaze_chybejici_klic_cesky` | `live_error` |
+| **Klik bez klíče nechá českou chybu a přepne na diktování** | `test_klik_bez_klice_ukaze_chybu_a_necha_diktovani` | skutečné tlačítko; chyba zůstane v kartě |
+| **Klik na Živý hovor spustí a uklidí celý engine** | `test_klik_zivy_hovor_spusti_a_uklidi` | stav Poslouchám, žádná vlákna ani streamy |
 | Nastavení uloží live model, hlas, jazyk i cestu | `test_nastaveni_uloci_live_udaje_bez_klice` | jen env název / cesta, žádný klíč |
 | **Vložený samotný klíč se neuloží** | `test_nastaveni_odmitne_vlozeny_surovy_klic` | varování a žádný zápis |
 | **Nevratná akce čeká na ConfirmBar** | `test_nevratna_akce_ceka_na_confirm_bar` | skutečný `Worker` + `ConfirmBar` |

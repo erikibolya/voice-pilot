@@ -68,6 +68,8 @@ class MainWindow(QMainWindow):
         self._allow_close = False
         self._update = None
         self._live_on = False
+        self._live_failed = False
+        self._live_event_seen = False
         self._live_heard_text = ""
         self._live_answer_text = ""
 
@@ -248,6 +250,15 @@ class MainWindow(QMainWindow):
         live_head.addWidget(self.live_status)
         live_card_layout.addLayout(live_head)
 
+        self.live_error = QLabel("")
+        self.live_error.setObjectName("LiveError")
+        self.live_error.setWordWrap(True)
+        self.live_error.setSizePolicy(
+            QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred
+        )
+        self.live_error.hide()
+        live_card_layout.addWidget(self.live_error)
+
         self.live_heard = QLabel("Ty: …")
         self.live_heard.setObjectName("LiveHeard")
         self.live_heard.setWordWrap(True)
@@ -380,14 +391,22 @@ class MainWindow(QMainWindow):
             self._refresh_state(payload["value"], payload.get("detail", ""))
 
         elif kind == "live":
+            self._live_event_seen = True
             self._set_live(bool(payload.get("on")))
 
         elif kind == "live_error":
             text = payload.get("text", "")
+            self._live_failed = True
             self.live_card.show()
             self.live_status.setText("Chyba")
             self.worker_label.setText("Agent: čeká na klíč")
             if text:
+                # víceřádkovou nápovědu z preflightu zobraz jako jeden
+                # zabalený odstavec, ať se ve kartě nic neořízne
+                text = " ".join(text.split())
+                self.live_error.setText(text)
+                self.live_error.setToolTip(text)
+                self.live_error.show()
                 self._log(text)
 
         elif kind == "live_state":
@@ -511,10 +530,20 @@ class MainWindow(QMainWindow):
         self.engine.toggle()
 
     def _on_live(self) -> None:
+        # Události z enginu dorazí synchronně ještě uvnitř toggle_live().
+        # Když start selže (třeba chybí klíč), nesmíme hned přepsat
+        # červenou chybu zpátky na „Vypnuto“. Když naopak dorazil stav
+        # „poslouchám“, nesmíme ho přepsat zpátky na „Připojuji…“.
+        self._live_failed = False
+        self._live_event_seen = False
         self.engine.toggle_live()
+        if self._live_event_seen:
+            if self._live_failed:
+                self._set_live(False, keep_status=True)
+            return
         self._set_live(self.engine.live_running)
 
-    def _set_live(self, on: bool) -> None:
+    def _set_live(self, on: bool, keep_status: bool = False) -> None:
         self._live_on = bool(on)
         self.live_button.setProperty("live", "on" if on else "off")
         self.live_button.style().unpolish(self.live_button)
@@ -524,13 +553,15 @@ class MainWindow(QMainWindow):
 
         if on:
             self.live_status.setText("Připojuji…")
+            self.live_error.hide()
             self._live_heard_text = ""
             self._live_answer_text = ""
             self.live_heard.setText("Ty: …")
             self.live_answer.setText("Pilot: …")
             self.worker_label.setText("Agent: připraven")
-        else:
+        elif not keep_status:
             self.live_status.setText("Vypnuto")
+            self.live_error.hide()
 
     def _on_ask(self) -> None:
         text = self.ask_input.text().strip()
