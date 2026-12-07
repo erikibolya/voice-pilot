@@ -344,8 +344,14 @@ class MicGate:
 
     Drží krátký kruhový pre-roll (posledních `preroll_ms` zvuku). Když
     hlasitost překročí práh, pošle pre-roll a teprve pak živý vzorek, aby
-    nezmizela první slabika. Během ticha nevrací nic, takže se do sítě
-    neposílají prázdné chunky a neplatí se ticho.
+    nezmizela první slabika. Během nečinnosti nevrací nic, takže se do
+    sítě neposílají prázdné chunky a neplatí se ticho.
+
+    Po konci řeči ale musí do Gemini dojít krátký dozvuk (`tail_ms`).
+    Serverový automatický VAD pozná konec věty jen ze skutečných vzorků
+    ticha v uplinku; kdybychom po řeči přestali posílat úplně, model by
+    nikdy neuzavřel tah a neodpověděl. Dozvuk je proto shora omezený —
+    po něm se už neposílá nic, dokud uživatel znovu nepromluví.
 
     Bez závislosti na sounddevice, aby šla testovat s falešnými vzorky.
     """
@@ -355,13 +361,18 @@ class MicGate:
         enabled: bool = True,
         threshold: float = 0.008,
         preroll_ms: int = 300,
+        tail_ms: int = 700,
         chunk_ms: int = CHUNK_MS,
     ):
         self.enabled = bool(enabled)
         self.threshold = max(0.0, float(threshold))
         self.chunk_ms = max(1, int(chunk_ms))
+        self.tail_ms = max(0, int(tail_ms))
         self._preroll_chunks = max(0, int(preroll_ms) // self.chunk_ms)
+        self._tail_chunks = max(0, self.tail_ms // self.chunk_ms)
         self._pre: list[bytes] = []
+        self._speaking = False
+        self._tail_left = 0
 
     @property
     def preroll_bytes(self) -> int:
@@ -383,10 +394,13 @@ class MicGate:
         return math.sqrt(stredni) / 32768.0
 
     def reset(self) -> None:
+        """Zahodí pre-roll i rozpracovaný dozvuk (např. po výpadku)."""
         self._pre.clear()
+        self._speaking = False
+        self._tail_left = 0
 
     def process(self, data: bytes) -> list[bytes]:
-        """Vrátí chunky k odeslání. Prázdný seznam = ticho, nic neposílat."""
+        """Vrátí chunky k odeslání. Prázdný seznam = nic neposílat."""
         if not data:
             return []
         if not self.enabled:
@@ -395,9 +409,20 @@ class MicGate:
         if self.level(data) >= self.threshold:
             out = self._pre
             self._pre = []
+            self._speaking = True
+            self._tail_left = self._tail_chunks
             return [*out, data]
 
-        # Ticho: podržíme ho jen jako pre-roll pro případný začátek řeči.
+        # Ticho hned po řeči: pošli omezený dozvuk, aby serverový VAD
+        # poznal konec tahu. Až se dozvuk vyčerpá, ticho zase zůstane doma.
+        if self._speaking and self._tail_left > 0:
+            self._tail_left -= 1
+            if self._tail_left == 0:
+                self._speaking = False
+            return [data]
+
+        self._speaking = False
+        # Nečinné ticho: podržíme ho jen jako pre-roll pro začátek řeči.
         self._pre.append(data)
         if len(self._pre) > self._preroll_chunks:
             del self._pre[: len(self._pre) - self._preroll_chunks]
@@ -651,6 +676,7 @@ class LiveSession:
             enabled=bool(getattr(cfg, "live_mic_gate", True)),
             threshold=float(getattr(cfg, "live_mic_gate_threshold", 0.008)),
             preroll_ms=int(getattr(cfg, "live_mic_preroll_ms", 300) or 0),
+            tail_ms=int(getattr(cfg, "live_mic_tail_ms", 700) or 0),
         )
         self._cost = CostMeter(
             input_per_min=float(
@@ -1007,8 +1033,11 @@ class LiveSession:
             return
         guard = self._echo
         if guard is not None and not guard.allows_input():
-            # Během přehrávání neposíláme ani ticho: šetří to tokeny a do
-            # pre-rollu se nedostanou nuly z echo gate.
+            # Během přehrávání neposíláme vůbec nic: šetří to tokeny a do
+            # pre-rollu se nedostanou nuly z echo gate. Zároveň zahodíme
+            # rozpracovaný dozvuk, ať se po přehrávání neposílá zastaralé
+            # ticho z doby před odpovědí.
+            self._mic_gate.reset()
             return
         data = bytes(indata)
         for chunk in self._mic_gate.process(data):
@@ -1016,13 +1045,6 @@ class LiveSession:
                 loop.call_soon_threadsafe(self._enqueue_audio, chunk)
             except RuntimeError:
                 pass
-
-    def _gated_mic(self, data: bytes) -> bytes:
-        """Vrátí mikrofon, nebo ticho, když zrovna hrajeme do reproduktorů."""
-        guard = self._echo
-        if guard is None:
-            return data
-        return guard.gate(data)
 
     def _enqueue_audio(self, data: bytes) -> None:
         queue = self._queue

@@ -57,8 +57,12 @@ Co se posílá a co ne:
 - **Ticho a nečinnost zůstávají lokálně.** Když mikrofon nic neslyší,
   `MicGate` chunky zahodí a do sítě neposílá prázdná data. Neplatíš tedy
   ticho a Google nedostane zvuk z místnosti, když nemluvíš.
-- Během přehrávání odpovědi mikrofon navíc ztlumí echo gate; do Gemini
-  jde ticho, aby model neslyšel sám sebe.
+- Po konci řeči jde ještě **omezený dozvuk** (výchozí 700 ms). Gemini má
+  zapnutý serverový VAD a konec věty pozná jen ze vzorků ticha, které
+  skutečně dorazí. Dozvuk skončí, takže se neposílá nekonečné ticho.
+- Během přehrávání odpovědi mikrofon navíc úplně zavře echo gate:
+  **neposílá se nic**, ani ticho. Model tak neslyší sám sebe a neplatíš
+  ticho pod odpovědí.
 - Dokud je spojení otevřené, je na obrazovce **trvalý indikátor
   „LIVE · mikrofon → Google“** a v okně štítek `LIVE`. Zmizí, jakmile se
   hovor ukončí nebo spojení spadne.
@@ -104,8 +108,9 @@ jen text odpovědi.
 Gemini Live slyší i vlastní hlas z reproduktorů. Bez ošetření se může
 přerušit, protože si myslí, že mluví uživatel. `LiveSession` proto zná
 **playback-aware echo gate**: dokud má ve výstupním bufferu zvuk (plus
-krátký dozvuk zařízení a místnosti), posílá do Gemini ticho místo
-mikrofonu. Mikrofon se otevře, jakmile přehrávání dohraje.
+krátký dozvuk zařízení a místnosti), mikrofonní callback neposílá nic —
+ani ticho. Mikrofon se otevře, jakmile přehrávání dohraje, a do pre-rollu
+se tak nedostanou nuly z echo gate.
 
 Chování se nastavuje v `config.json`:
 
@@ -128,14 +133,15 @@ naopak mikrofon zbytečně dlouho zavřený, sniž ho.
 
 ## Ticho se neposílá
 
-`MicGate` je lokální VAD přímo před odesláním do Gemini. Práh a pre-roll
-jsou v `config.json`:
+`MicGate` je lokální VAD přímo před odesláním do Gemini. Práh, pre-roll
+a dozvuk jsou v `config.json`:
 
 ```json
 {
   "live_mic_gate": true,
   "live_mic_gate_threshold": 0.008,
-  "live_mic_preroll_ms": 300
+  "live_mic_preroll_ms": 300,
+  "live_mic_tail_ms": 700
 }
 ```
 
@@ -144,9 +150,17 @@ jsou v `config.json`:
 | `live_mic_gate` | `true` (výchozí) zapne lokální gate. `false` pošle všechno včetně ticha. |
 | `live_mic_gate_threshold` | Normalizovaná hlasitost 0–1, od které jde o řeč. Vyšší = méně citlivé. |
 | `live_mic_preroll_ms` | Kolik zvuku před začátkem řeči se pošle, aby nezmizela první slabika. |
+| `live_mic_tail_ms` | Kolik ticha se pošle po konci řeči, aby serverový VAD uzavřel tah. Musí být víc než `silence_duration_ms` (500 ms). |
+
+Během nečinnosti (nikdo nemluví) se neposílá nic. Po řeči jde jen
+dozvuk shora omezený `live_mic_tail_ms`; potom síť ztichne, dokud
+uživatel znovu nepromluví. Během přehrávání odpovědi je mikrofon zavřený
+úplně — neposílá se ani ticho.
 
 Když je v místnosti hluk a gate se otevírá sám, zvyš práh. Když se
 naopak ztrácí začátek tichých vět, práh sniž nebo prodluž pre-roll.
+Když model neodpovídá na konec věty, zkontroluj, že `live_mic_tail_ms`
+je větší než 500 ms.
 
 ## Odhad ceny
 
@@ -213,9 +227,9 @@ Gemini 4 Live se platí za audio tokeny:
 | Výstup (mluvení) | $0,018 / min |
 
 Při 30 minutách aktivního hovoru denně to je řádově **$8–10 měsíčně**.
-Lokální gate posílá jen řeč, takže neplatíš ticho ani dlouhé pauzy.
-Aktuální odhad ceny hovoru vidíš v kartě živého hovoru a v indikátoru
-`LIVE`; počítá se z `usage_metadata` od Gemini.
+Lokální gate posílá jen řeč a krátký dozvuk po konci věty, takže neplatíš
+ticho ani dlouhé pauzy. Aktuální odhad ceny hovoru vidíš v kartě živého
+hovoru a v indikátoru `LIVE`; počítá se z `usage_metadata` od Gemini.
 
 ## Omezení
 
@@ -251,7 +265,8 @@ jazyka a cesty ke klíči se dělají v **Nastavení → Živý hovor**.
 
 Pokrývají tvar nástrojů, přepis tool callu, doručení výsledku, worker
 loop, odmítnutí nevratné akce bez potvrzení, limit kroků, playback
-gating, lokální VAD (ticho se neposílá, pre-roll se pošle), odhad ceny
+gating, lokální VAD (ticho se neposílá, pre-roll se pošle, po řeči jde
+omezený dozvuk pro serverový VAD), odhad ceny
 z `usage_metadata`, viditelný indikátor jen při připojení, pád na
 diktování při chybě klíče/auth/sítě, reconnect na `go_away`
 s resumption handlem, doručení pending výsledků po reconnectu (právě

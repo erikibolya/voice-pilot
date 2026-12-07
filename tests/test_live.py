@@ -49,6 +49,7 @@ def test_live_defaults_sedí():
     assert cfg.live_mic_gate is True
     assert cfg.live_mic_gate_threshold == 0.008
     assert cfg.live_mic_preroll_ms == 300
+    assert cfg.live_mic_tail_ms == 700
     assert cfg.live_price_input_per_min == 0.005
     assert cfg.live_price_output_per_min == 0.018
     assert cfg.live_audio_tokens_per_second == 32
@@ -119,26 +120,36 @@ def test_echo_rezim_auto_pozna_sluchatka():
 def test_echo_rezim_jde_vypnout_v_configu():
     cfg = replace(Config(), live_echo_suppression="off")
     live = LiveSession(cfg, delegate=FakeDelegate(), api_key="test")
+    live._loop = FakeLoop()
+    live._queue = asyncio.Queue()
     vzorek = b"\x01\x02" * FRAMES_IN
 
     live._play(vzorek)
 
     assert live.echo_mode == "off"
-    assert live._gated_mic(vzorek) == vzorek
+    # Bez gate jde mikrofon dál i během přehrávání (barge-in).
+    live._mic_callback(vzorek, 0, None, None)
+    assert live._queue.get_nowait() == vzorek
 
 
-def test_prehravani_ztlumi_mikrofon_i_v_session():
+def test_prehravani_zavre_mikrofon_i_v_session():
     now = [0.0]
     cfg = replace(Config(), live_echo_suppression="gate", live_echo_guard_ms=100)
     live = LiveSession(cfg, delegate=FakeDelegate(), api_key="test")
     live._echo = EchoGuard("gate", tail_ms=100, latency_ms=0, clock=lambda: now[0])
-    vzorek = b"\x01\x02" * 24000  # 1 s při 24 kHz mono int16
+    live._loop = FakeLoop()
+    live._queue = asyncio.Queue()
+    vzorek = b"\x01\x02" * FRAMES_IN
 
-    live._play(vzorek)
+    live._play(b"\x01\x02" * 24000)  # 1 s přehrávání
+    live._mic_callback(vzorek, 0, None, None)
 
-    assert live._gated_mic(vzorek) == b"\x00" * len(vzorek)
-    now[0] += 1.2
-    assert live._gated_mic(vzorek) == vzorek
+    assert live._queue.empty(), "během přehrávání mikrofon neposílá nic"
+
+    now[0] += 1.2  # přehrávání i dozvuk skončily
+    live._mic_callback(vzorek, 0, None, None)
+
+    assert live._queue.get_nowait() == vzorek
 
 
 def test_mic_callback_behem_prehravani_neposle_ticho():
@@ -175,10 +186,10 @@ def _rec() -> bytes:
 
 
 def test_mic_gate_ticho_neposila_a_pred_rec_drzi_preroll():
-    gate = MicGate(enabled=True, threshold=0.008, preroll_ms=100)
+    gate = MicGate(enabled=True, threshold=0.008, preroll_ms=100, tail_ms=600)
 
     for _ in range(10):
-        assert gate.process(_ticho()) == []
+        assert gate.process(_ticho()) == [], "nečinné ticho se neposílá"
 
     out = gate.process(_rec())
 
@@ -187,8 +198,59 @@ def test_mic_gate_ticho_neposila_a_pred_rec_drzi_preroll():
     assert all(chunk == _ticho() for chunk in out[:-1])
     assert gate.preroll_bytes == 0
 
-    for _ in range(20):
-        assert gate.process(_ticho()) == [], "po řeči se ticho zase neposílá"
+
+def test_mic_gate_posle_omezeny_dozvuk_po_reci_a_pak_mlci():
+    """Regrese: serverový VAD potřebuje po konci řeči slyšet ticho.
+
+    Bez dozvuku Gemini nikdy neuzavře tah a neodpoví. Dozvuk ale musí
+    skončit, aby se do sítě neposílalo nekonečné ticho.
+    """
+    gate = MicGate(enabled=True, threshold=0.008, preroll_ms=100, tail_ms=600)
+    gate.process(_rec())  # řeč
+
+    dozvuk: list[bytes] = []
+    for _ in range(100):
+        chunky = gate.process(_ticho())
+        if not chunky:
+            break
+        dozvuk.extend(chunky)
+
+    assert dozvuk, "po řeči se musí poslat dozvuk pro serverový VAD"
+    assert len(dozvuk) == 30, "600 ms dozvuku při 20ms chuncích"
+    assert all(chunk == _ticho() for chunk in dozvuk)
+
+    for _ in range(50):
+        assert gate.process(_ticho()) == [], "po dozvuku už ticho zůstává doma"
+
+
+def test_mic_gate_dozvuk_je_dost_dlouhy_pro_serverovy_vad():
+    live = LiveSession(Config(), delegate=FakeDelegate(), api_key="test")
+    vad = live._connect_config().realtime_input_config.automatic_activity_detection
+    assert live._mic_gate.tail_ms >= vad.silence_duration_ms, (
+        "dozvuk musí pokrýt silence_duration_ms, jinak VAD konec věty nepozná"
+    )
+
+
+def test_mic_gate_dozvuk_se_obnovi_pri_dalsi_reci():
+    gate = MicGate(enabled=True, threshold=0.008, preroll_ms=100, tail_ms=200)
+    gate.process(_rec())
+    assert gate.process(_ticho()) == [_ticho()]
+
+    # Krátká pauza uprostřed řeči: další slabika vrátí plný dozvuk.
+    assert gate.process(_rec()) == [_rec()]
+    dozvuk = [gate.process(_ticho()) for _ in range(10)]
+    assert all(chunky == [_ticho()] for chunky in dozvuk)
+
+
+def test_mic_gate_reset_zahodi_rozpracovany_dozvuk():
+    """Po přehrávání/odpojení se nesmí posílat zastaralé ticho."""
+    gate = MicGate(enabled=True, threshold=0.008, preroll_ms=100, tail_ms=600)
+    gate.process(_rec())
+
+    gate.reset()
+
+    assert gate.process(_ticho()) == []
+    assert gate.preroll_bytes == len(_ticho()), "ticho jde jen do pre-rollu"
 
 
 def test_mic_gate_jde_vypnout():
@@ -219,10 +281,19 @@ def test_session_behem_ticha_neposle_zadny_chunk():
     assert all(chunk == _ticho() for chunk in odeslane[:-1])
     assert odeslane[-1] == _rec()
 
-    for _ in range(10):
+    # Po řeči jde jen omezený dozvuk (výchozích 700 ms = 35 chunků).
+    dozvuk = 0
+    for _ in range(100):
+        live._mic_callback(_ticho(), 0, None, None)
+        while not live._queue.empty():
+            assert live._queue.get_nowait() == _ticho()
+            dozvuk += 1
+    assert dozvuk == 35, "dozvuk pro VAD má být 700 ms, ne víc"
+
+    for _ in range(20):
         live._mic_callback(_ticho(), 0, None, None)
 
-    assert live._queue.empty(), "ani ticho po řeči se nemá posílat"
+    assert live._queue.empty(), "po dozvuku se ticho už neposílá"
 
 
 # ------------------------------------------------------------ cena

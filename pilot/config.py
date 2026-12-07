@@ -60,10 +60,12 @@ class Config:
 
     # --- Živý hovor: soukromí a cena ---
     # Lokální VAD: ticho a nečinnost se do Gemini neposílají. Před začátkem
-    # řeči se pošle krátký pre-roll, aby nezmizela první slabika.
+    # řeči se pošle krátký pre-roll, aby nezmizela první slabika. Po konci
+    # řeči jde ještě omezený dozvuk, ze kterého serverový VAD pozná konec věty.
     live_mic_gate: bool = True
     live_mic_gate_threshold: float = 0.008
     live_mic_preroll_ms: int = 300
+    live_mic_tail_ms: int = 700
     # Orientační cena za minutu audia (USD) a tokenizace pro odhad z usage.
     live_price_input_per_min: float = 0.005
     live_price_output_per_min: float = 0.018

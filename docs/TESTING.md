@@ -155,11 +155,15 @@ Projde mikrofon → Whisper → UI Automation → model → reproduktory a vypí
 | Sluchátka v režimu `off` nechají barge-in | `test_echo_guard_off_nezastavi_barge_in` | regrese sluchátek |
 | `auto` pozná sluchátka podle zařízení | `test_echo_rezim_auto_pozna_sluchatka` | reproduktory vs. headset |
 | Gate jde vypnout v configu | `test_echo_rezim_jde_vypnout_v_configu` | `live_echo_suppression=off` |
-| Session použije gate i pro skutečný mikrofon | `test_prehravani_ztlumi_mikrofon_i_v_session` | `_gated_mic` |
-| Mikrofonní callback během přehrávání nepošle ticho | `test_mic_callback_behem_prehravani_neposle_ticho` | soukromí i cena |
+| Session použije gate i pro skutečný mikrofon | `test_prehravani_zavre_mikrofon_i_v_session` | mikrofonní callback |
+| Mikrofonní callback během přehrávání nepošle nic | `test_mic_callback_behem_prehravani_neposle_ticho` | soukromí i cena |
 | **Ticho se do Gemini neposílá, řeč má pre-roll** | `test_mic_gate_ticho_neposila_a_pred_rec_drzi_preroll` | lokální VAD |
+| **Po řeči jde omezený dozvuk pro serverový VAD** | `test_mic_gate_posle_omezeny_dozvuk_po_reci_a_pak_mlci` | regrese: jinak model neuzavře tah |
+| Dozvuk pokryje `silence_duration_ms` | `test_mic_gate_dozvuk_je_dost_dlouhy_pro_serverovy_vad` | 700 ms vs. 500 ms |
+| Dozvuk se obnoví další řečí | `test_mic_gate_dozvuk_se_obnovi_pri_dalsi_reci` | krátká pauza uprostřed věty |
+| Reset zahodí rozpracovaný dozvuk | `test_mic_gate_reset_zahodi_rozpracovany_dozvuk` | po přehrávání/odpojení |
 | VAD jde vypnout v configu | `test_mic_gate_jde_vypnout` | `live_mic_gate` |
-| **Nečinný mikrofon neposílá žádný chunk** | `test_session_behem_ticha_neposle_zadny_chunk` | skutečná cesta mikrofonu |
+| **Nečinný mikrofon neposílá žádný chunk** | `test_session_behem_ticha_neposle_zadny_chunk` | skutečná cesta mikrofonu + dozvuk |
 | Odhad ceny z `usage_metadata` | `test_cost_meter_pocita_cenu_z_usage_metadata` | vstup i výstup |
 | Odhad po reconnectu neklesne | `test_cost_meter_po_reconnectu_neuskoci_zpet` | nová session |
 | Session pošle událost s cenou | `test_live_session_posle_cenu_z_usage_metadata` | `live_cost` |
