@@ -22,6 +22,7 @@ class LivePilot:
         self._lock = threading.Lock()
         self._heard_started = False
         self._answer_started = False
+        self._fatal = threading.Event()
         self.worker = Worker(
             cfg,
             on_event=self._on_worker,
@@ -63,12 +64,15 @@ class LivePilot:
             return 1
 
         try:
-            while True:
+            while not self._fatal.is_set():
                 time.sleep(0.3)
         except KeyboardInterrupt:
             print("\n  ukončuji…")
         finally:
             self.live.stop()
+        if self._fatal.is_set():
+            print("  !! živý hovor se nepodařilo rozjet.\n")
+            return 1
         return 0
 
     # -------------------------------------------------------- události
@@ -98,9 +102,11 @@ class LivePilot:
             self._p(f"  [live] připojeno: {payload.get('model')}")
         elif kind == "live_state":
             state = payload.get("value")
-            if state in ("connecting", "reconnecting", "error"):
+            if state in ("connecting", "reconnecting", "error", "fatal"):
                 detail = payload.get("detail", "")
                 self._p(f"  [live] {state} {detail}".rstrip())
+            if state == "fatal":
+                self._fatal.set()
         elif kind == "tool":
             self._p(
                 f"  → delegate [{payload.get('task_id')}]: "

@@ -292,6 +292,7 @@ class LiveSession:
         client = genai.Client(
             api_key=self.api_key, http_options={"api_version": "v1beta"}
         )
+        errors = 0
 
         while not self._stop.is_set():
             try:
@@ -299,6 +300,7 @@ class LiveSession:
                     model=self.cfg.live_model, config=self._connect_config()
                 ) as session:
                     self._session = session
+                    errors = 0
                     self._open_audio()
                     self._set_state("listening")
                     self._emit({"type": "live_connected", "model": self.cfg.live_model})
@@ -326,9 +328,19 @@ class LiveSession:
             except Exception as exc:
                 if self._stop.is_set():
                     break
+                errors += 1
                 self._emit(
                     {"type": "live_state", "value": "error", "detail": str(exc)}
                 )
+                if errors >= 3:
+                    self._emit(
+                        {
+                            "type": "live_state",
+                            "value": "fatal",
+                            "detail": f"Opakovaná chyba Gemini Live: {exc}",
+                        }
+                    )
+                    break
                 await asyncio.sleep(2.0)
 
             if self._stop.is_set():
