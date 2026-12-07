@@ -1,0 +1,125 @@
+"""Terminálový živý hovor — spike pro Gemini 4 Live + DeepSeek worker."""
+
+from __future__ import annotations
+
+import threading
+import time
+
+from . import config
+from .live import LiveSession, preflight
+from .worker import Worker
+
+BANNER = r"""
+  voice-pilot  ·  živý hovor (Gemini 4 Live)
+  ------------------------------------------
+  mluv česky · Ctrl+C ukončí
+"""
+
+
+class LivePilot:
+    def __init__(self, cfg):
+        self.cfg = cfg
+        self._lock = threading.Lock()
+        self.worker = Worker(
+            cfg,
+            on_event=self._on_worker,
+            confirmer=self._potvrd,
+        )
+        self.live = LiveSession(cfg, delegate=self.worker, on_event=self._on_event)
+
+    # ------------------------------------------------------------ běh
+
+    def run(self) -> int:
+        print(BANNER)
+
+        ok, detail = preflight(self.cfg)
+        if not ok:
+            print("  !! " + detail.replace("\n", "\n  ") + "\n")
+            return 1
+        print(f"  {detail}")
+
+        from .oc import OpenCode
+
+        ok, detail = OpenCode(
+            self.cfg.service_url,
+            self.cfg.service_password_file,
+            self.cfg.provider_id,
+            self.cfg.model_id,
+        ).preflight()
+        if not ok:
+            print("  !! " + detail.replace("\n", "\n  ") + "\n")
+            return 1
+        print(f"  {detail}")
+
+        print("  mikrofon: výchozí zařízení Windows")
+        print("  sluchátka doporučena — jinak se model může slyšet z reproduktorů.\n")
+
+        try:
+            self.live.start()
+        except Exception as exc:
+            print(f"  !! {exc}\n")
+            return 1
+
+        try:
+            while True:
+                time.sleep(0.3)
+        except KeyboardInterrupt:
+            print("\n  ukončuji…")
+        finally:
+            self.live.stop()
+        return 0
+
+    # -------------------------------------------------------- události
+
+    def _on_event(self, payload: dict) -> None:
+        kind = payload.get("type")
+
+        if kind == "heard_delta":
+            self._p("  ty: " + payload.get("text", ""), end="")
+        elif kind == "heard":
+            self._p("\n")
+        elif kind == "answer_delta":
+            self._p("  pilot: " + payload.get("text", ""), end="")
+        elif kind == "answer":
+            self._p("\n")
+        elif kind == "live_connected":
+            self._p(f"  [live] připojeno: {payload.get('model')}")
+        elif kind == "live_state":
+            state = payload.get("value")
+            if state in ("connecting", "reconnecting", "error"):
+                detail = payload.get("detail", "")
+                self._p(f"  [live] {state} {detail}".rstrip())
+        elif kind == "tool":
+            self._p(
+                f"  → delegate [{payload.get('task_id')}]: "
+                f"{payload.get('instruction')}"
+            )
+        elif kind == "worker_result":
+            text = payload.get("text", "")
+            if text:
+                self._p(f"  [worker] {text}")
+
+    def _on_worker(self, payload: dict) -> None:
+        status = payload.get("status")
+        if status in ("waiting_confirmation", "failed"):
+            self._p(f"  [worker] {status}: {payload.get('detail', '')}")
+
+    def _potvrd(self, popis: str, nebezpecna: bool) -> bool:
+        """Terminálové potvrzení. V GUI ho nahradí Ctrl+Alt+Enter."""
+        self._p("")
+        self._p(f"  akce: {popis}")
+        if nebezpecna:
+            self._p("  !! tohle se nedá vzít zpět")
+        try:
+            odpoved = input("  provést? [a/N] ").strip().lower()
+        except (EOFError, KeyboardInterrupt):
+            return False
+        return odpoved in ("a", "ano", "y", "yes")
+
+    def _p(self, text: str, end: str = "\n") -> None:
+        with self._lock:
+            print(text, end=end, flush=True)
+
+
+def run_live(cfg=None) -> int:
+    return LivePilot(cfg or config.load()).run()

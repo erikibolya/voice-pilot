@@ -97,6 +97,23 @@ DIKTUJI — je vidět, že mikrofon poslouchá, i když se nedíváš do okna.
 
 Pípnutí označuje začátek a konec nahrávání, takže se nemusíš dívat do okna.
 
+## Živý hovor (experiment)
+
+Vedle diktování je připravený **živý režim**: mikrofon → Gemini 4 Live →
+hlas, a příkazy předává DeepSeek/OpenCode workerovi. Hlasový model sám
+nekliká; worker používá stávající UI Automation a potvrzení.
+
+Zatím se spouští z terminálu:
+
+```bash
+run.py --live-check     # ověří klíč a model
+run.py --live           # živý hovor
+```
+
+Potřebuje Gemini API klíč (`GEMINI_API_KEY` nebo `live_api_key_file`
+v `config.json`). Architektura, cena a omezení jsou v
+[docs/LIVE.md](docs/LIVE.md).
+
 ## Klikání s potvrzením
 
 Model **nesmí** říct „klikni na souřadnice 812, 431“. Smí jen odkázat na
@@ -225,10 +242,12 @@ Výsledek je `dist\voice-pilot-<verze>-setup.exe`. Potřebuje
 
 ## Co dál
 
-**Hotové:** koukání, mluvení, klikání s potvrzením.
+**Hotové:** koukání, mluvení, klikání s potvrzením, živý hovor z CLI
+(experiment).
 
 **Zbývá:**
 
+- **Přepínač živého hovoru v okně** — teď se pouští jen `run.py --live`.
 - **Prohlížeče.** Chrome vydá jen dokument a hlavní odkazy, ne celý obsah
   stránky. Plnohodnotné čtení přijde přes DevTools Protocol.
 - **Streamování odpovědi modelu** — mluvit už u první věty by ušetřilo

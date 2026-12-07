@@ -131,3 +131,36 @@ Projde mikrofon → Whisper → UI Automation → model → reproduktory a vypí
   zapnout F9, mluvit dvě věty s pauzou, sledovat, že přijdou dvě kola.
 - **Latence mezi větou a akcí.** Závisí na Whisperu a modelu; měří se v `gui.log`
   v řádku `kolo: přepis … · model … · první zvuk …`.
+
+## Živý hovor (Gemini 4 Live + worker)
+
+| Funkce | Test | Poznámka |
+|---|---|---|
+| `delegate_task` je NON_BLOCKING a chce instrukci | `test_delegate_je_necakajici_a_chce_instrukci` | vysoké rozhraní pro hlas |
+| Tool call předá instrukci workeru | `test_live_session_umi_odpovedet_na_tool_call` | mapování function call → task |
+| Prázdná instrukce se odmítne | `test_live_session_odmitne_prazdnou_instrukci` | model nedostane prázdný úkol |
+| Výsledek workeru se pošle zpět | `test_live_session_vysledek_workeru_posle_zpet` | asynchronní FunctionResponse |
+| Výsledek má správný tvar a scheduling | `test_live_session_vysledek_ma_spravny_tvar` | `WHEN_IDLE` |
+| Klíč jde z env i ze souboru | `test_klic_jde_z_env_i_ze_souboru` | soubor má přednost |
+| Worker projde plán až do hotova | `test_worker_projde_plan_az_do_hotova` | `Brain.next_step` loop |
+| **Nevratná akce bez potvrzení se neprovede** | `test_worker_nevrate_akci_bez_potvrzeni_neudela` | klíčová záruka |
+| Worker se zastaví po rozpočtu kroků | `test_worker_se_zastavi_po_rozpoctu_kroku` | `max_steps` |
+| Worker odmítne druhý úkol současně | `test_worker_odmitne_druhy_ukol_soucasne` | `busy` |
+| Status a zrušení úkolu | `test_worker_status_a_cancel` | `get_task_status` / `cancel_task` |
+
+Skutečné připojení k Gemini, mikrofon, ozvěna a český hlas se ověřují
+ručně:
+
+```bash
+.venv\Scripts\python.exe run.py --live-check
+.venv\Scripts\python.exe run.py --live
+```
+
+## Co testy záměrně nepokrývají (živý hovor)
+
+- **Latence prvního zvuku.** Měří se poslechem a v logu; závisí na síti
+  a na tom, jak rychle Google odpoví.
+- **Přerušení řeči (barge-in).** Ověřuje se ručně: nech model mluvit a
+  začni mluvit přes něj; playback se musí zastavit.
+- **Ozvěna z reproduktorů.** Bez AEC se ověřuje sluchátky.
+
