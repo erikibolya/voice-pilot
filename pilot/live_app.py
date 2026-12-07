@@ -20,6 +20,8 @@ class LivePilot:
     def __init__(self, cfg):
         self.cfg = cfg
         self._lock = threading.Lock()
+        self._heard_started = False
+        self._answer_started = False
         self.worker = Worker(
             cfg,
             on_event=self._on_worker,
@@ -75,13 +77,23 @@ class LivePilot:
         kind = payload.get("type")
 
         if kind == "heard_delta":
-            self._p("  ty: " + payload.get("text", ""), end="")
+            if not self._heard_started:
+                self._p("  ty: ", end="")
+                self._heard_started = True
+            self._p(payload.get("text", ""), end="")
         elif kind == "heard":
-            self._p("\n")
+            if self._heard_started:
+                self._p("")
+            self._heard_started = False
         elif kind == "answer_delta":
-            self._p("  pilot: " + payload.get("text", ""), end="")
+            if not self._answer_started:
+                self._p("  pilot: ", end="")
+                self._answer_started = True
+            self._p(payload.get("text", ""), end="")
         elif kind == "answer":
-            self._p("\n")
+            if self._answer_started:
+                self._p("")
+            self._answer_started = False
         elif kind == "live_connected":
             self._p(f"  [live] připojeno: {payload.get('model')}")
         elif kind == "live_state":
