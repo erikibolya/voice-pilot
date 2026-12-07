@@ -39,6 +39,21 @@ def test_append_transcript_umi_kousky_i_celou_vetu():
     assert _append_transcript("Ahoj", "Ahoj světe") == ("Ahoj světe", " světe")
 
 
+def test_connect_config_ma_hlasy_a_nastroje():
+    live = LiveSession(Config(), delegate=FakeDelegate(), api_key="test")
+    config = live._connect_config()
+
+    assert config.response_modalities == [types.Modality.AUDIO]
+    assert config.speech_config.language_code == "cs-CZ"
+    assert config.thinking_config.thinking_level == types.ThinkingLevel.MINIMAL
+    declarations = config.tools[0].function_declarations
+    assert [d.name for d in declarations] == [
+        "delegate_task",
+        "get_task_status",
+        "cancel_task",
+    ]
+
+
 # ------------------------------------------------------------ nástroje
 
 
@@ -221,6 +236,24 @@ def test_worker_projde_plan_az_do_hotova():
     assert task.result.ok is True
     assert task.result.summary == "Otevřeno."
     assert provedene == ["click"]
+
+
+def test_worker_provede_jen_jednu_akci_na_krok():
+    cfg = replace(Config(), max_steps=4)
+    plans = [
+        Plan(
+            actions=[Action(type="click", target=1), Action(type="click", target=2)],
+            done=True,
+        ),
+        Plan(actions=[Action(type="click", target=2)], done=True, say="Hotovo."),
+    ]
+    worker, provedene = _worker(cfg, plans)
+
+    task = _wait(worker.start("Dvě kliknutí"))
+
+    assert task.result is not None
+    assert task.result.ok is True
+    assert provedene == ["click", "click"]
 
 
 def test_worker_nevrate_akci_bez_potvrzeni_neudela():

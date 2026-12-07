@@ -126,6 +126,8 @@ class Worker:
             return False
         task.cancelled = True
         task._cancel.set()
+        if task.status in ("running", "waiting_confirmation"):
+            task.status = "cancelled"
         self._emit(task, "cancelled", "Ruším…")
         return True
 
@@ -160,6 +162,12 @@ class Worker:
 
                 plan: Plan = brain.next_step(task.instruction, provedene, snap)
 
+                if task._cancel.is_set():
+                    task.status = "cancelled"
+                    task.cancelled = True
+                    summary = "Zrušeno."
+                    break
+
                 if plan.error:
                     task.status = "failed"
                     task.detail = plan.error
@@ -190,26 +198,35 @@ class Worker:
                         task.cancelled = True
                         summary = "Zrušeno."
                         break
+                    if task._cancel.is_set():
+                        task.status = "cancelled"
+                        task.cancelled = True
+                        summary = "Zrušeno."
+                        break
                     task.status = "running"
 
-                vysledky: list[str] = []
-                for akce in plan.actions:
-                    if task._cancel.is_set():
-                        break
-                    try:
-                        vysledek = self.execute(akce, snap)
-                        vysledky.append(vysledek)
-                        provedene.append(vysledek)
-                    except Exception as exc:
-                        task.status = "failed"
-                        task.detail = str(exc)
-                        summary = f"Akce selhala: {exc}"
-                        break
+                # Jeden krok = jedna akce. Je to pomalejší než dávka, ale
+                # obrazovka se mezi rozhodnutím a kliknutím může změnit;
+                # další akci vždy znovu naplánujeme nad čerstvým snímkem.
+                akce = plan.actions[0]
+                if task._cancel.is_set():
+                    break
+                try:
+                    vysledek = self.execute(akce, snap)
+                    provedene.append(vysledek)
+                except Exception as exc:
+                    task.status = "failed"
+                    task.detail = str(exc)
+                    summary = f"Akce selhala: {exc}"
+                    break
 
                 if task.status == "failed" or task._cancel.is_set():
                     break
 
-                if plan.done:
+                # "done" věříme jen tehdy, když model neposlal víc akcí.
+                # Když jich poslal víc, první jsme provedli a zbytek
+                # dostane prostor v dalším kole nad novým snímkem.
+                if plan.done and len(plan.actions) == 1:
                     task.status = "done"
                     ok = True
                     summary = plan.say or "Hotovo."

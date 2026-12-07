@@ -108,6 +108,9 @@ hovor ukončit, když ho nepotřebuješ.
   Ctrl+Alt+Enter panel.
 - **Jeden úkol najednou.** Když worker běží, druhý `delegate_task`
   vrátí `busy`.
+- **Jedna akce na krok.** Worker provede první akci z plánu, podívá se
+  znovu a nechá model naplánovat zbytek. Je to pomalejší než dávka, ale
+  bezpečnější, když se obrazovka mezi rozhodnutím a kliknutím změní.
 - **Model nevidí obrazovku.** Vidí ji worker přes UI Automation.
   Obrazovka se dá doplnit později přes `send_realtime_input(video=…)`.
 

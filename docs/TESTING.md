@@ -143,6 +143,7 @@ Projde mikrofon → Whisper → UI Automation → model → reproduktory a vypí
 | Výsledek má správný tvar a scheduling | `test_live_session_vysledek_ma_spravny_tvar` | `WHEN_IDLE` |
 | Klíč jde z env i ze souboru | `test_klic_jde_z_env_i_ze_souboru` | soubor má přednost |
 | Worker projde plán až do hotova | `test_worker_projde_plan_az_do_hotova` | `Brain.next_step` loop |
+| Worker provede jen jednu akci na krok | `test_worker_provede_jen_jednu_akci_na_krok` | bezpečí při změně obrazovky |
 | **Nevratná akce bez potvrzení se neprovede** | `test_worker_nevrate_akci_bez_potvrzeni_neudela` | klíčová záruka |
 | Worker se zastaví po rozpočtu kroků | `test_worker_se_zastavi_po_rozpoctu_kroku` | `max_steps` |
 | Worker odmítne druhý úkol současně | `test_worker_odmitne_druhy_ukol_soucasne` | `busy` |
