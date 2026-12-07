@@ -151,22 +151,22 @@ Projde mikrofon → Whisper → UI Automation → model → reproduktory a vypí
 | Worker se zastaví po rozpočtu kroků | `test_worker_se_zastavi_po_rozpoctu_kroku` | `max_steps` |
 | Worker odmítne druhý úkol současně | `test_worker_odmitne_druhy_ukol_soucasne` | `busy` |
 | Status a zrušení úkolu | `test_worker_status_a_cancel` | `get_task_status` / `cancel_task` |
-| Tlačítko Živý hovor zapne a vypne režim | `test_tlacitko_zivy_hovor_zapina_a_vypina` | stav tlačítka i karty |
-| **GUI zapne a vypne živý hovor a uklidí zvuk i vlákna** | `test_engine_zapne_a_vypne_live_a_uklidi_vse` | fake `LiveSession`, žádné otevřené streamy |
-| Start bez klíče vrátí srozumitelnou chybu a diktování | `test_start_bez_klice_ukaze_chybu_a_prepne_na_diktovani` | žádný klíč se neloguje |
-| **Ctrl+Alt+Esc zruší běžící úkol živého hovoru** | `test_ctrl_alt_esc_zrusi_bezici_live_ukol` | přes `Engine.abort` a worker |
-| **F9 zůstává diktování** | `test_f9_diktovani_zustava_stejne` | živý režim se nezapne |
-| Worker shutdown zastaví a připojí vlákno | `test_worker_shutdown_zastavi_a_pripoji_vlakno` | žádné visící vlákno |
-| Okno ukáže stavy, přepisy a stav workeru | `test_okno_ukaze_stavy_prepisy_a_worker` | listening / speaking / thinking |
-| Okno ukáže chybějící klíč česky | `test_okno_ukaze_chybejici_klic_cesky` | `live_error` |
-| **Klik bez klíče nechá českou chybu a přepne na diktování** | `test_klik_bez_klice_ukaze_chybu_a_necha_diktovani` | skutečné tlačítko; chyba zůstane v kartě |
-| **Klik na Živý hovor spustí a uklidí celý engine** | `test_klik_zivy_hovor_spusti_a_uklidi` | stav Poslouchám, žádná vlákna ani streamy |
-| Nastavení uloží live model, hlas, jazyk i cestu | `test_nastaveni_uloci_live_udaje_bez_klice` | jen env název / cesta, žádný klíč |
-| **Vložený samotný klíč se neuloží** | `test_nastaveni_odmitne_vlozeny_surovy_klic` | varování a žádný zápis |
-| **Nevratná akce čeká na ConfirmBar** | `test_nevratna_akce_ceka_na_confirm_bar` | skutečný `Worker` + `ConfirmBar` |
+| **Playback gating ztlumí mikrofon během přehrávání** | `test_echo_guard_behem_prehravani_ztlumi_mikrofon` | echo z reproduktorů |
+| Sluchátka v režimu `off` nechají barge-in | `test_echo_guard_off_nezastavi_barge_in` | regrese sluchátek |
+| `auto` pozná sluchátka podle zařízení | `test_echo_rezim_auto_pozna_sluchatka` | reproduktory vs. headset |
+| Gate jde vypnout v configu | `test_echo_rezim_jde_vypnout_v_configu` | `live_echo_suppression=off` |
+| Session použije gate i pro skutečný mikrofon | `test_prehravani_ztlumi_mikrofon_i_v_session` | `_gated_mic` |
+| Mikrofonní callback pošle během přehrávání ticho | `test_mic_callback_posle_behem_prehravani_ticho` | skutečná cesta mikrofonu |
+| Kontext drží poslední kola | `test_conversation_memory_drzi_posledni_kola_a_umele_prehled` | `ConversationMemory` |
+| Dokončené kolo se uloží do kontextu | `test_turn_complete_ulozi_kolo_do_kontextu` | reconnect fallback |
+| Nová session bez handle dostane přehled | `test_nova_session_bez_handle_dostane_lokalni_kontext` | lokální kontext |
+| **`go_away` zachová handle a čekající výsledek** | `test_go_away_zachova_handle_a_cekajici_vysledek` | reconnect + pending FunctionResponse |
+| **Reconnect loop naváže handlem a doručí výsledek** | `test_reconnect_po_go_away_pouzije_handle_a_doruci_vysledek` | dvě připojení, mapování úkolů |
+| Souběžné doručení po reconnectu pošle výsledek jednou | `test_soubezne_doruceni_posle_vysledek_jen_jednou` | deduplikace pending |
+| Selhané doručení zůstane ve frontě | `test_selhany_send_zustane_ve_frone_a_posle_se_pozdeji` | retry při nové session |
+| **20+ minutový hovor udrží kontext** | `test_dvacetiminutovy_hovor_udrzi_kontext_i_po_go_away` | handle po 15. minutě |
 
-Skutečné připojení k Gemini, mikrofon, ozvěna a český hlas se ověřují
-ručně:
+Skutečné připojení k Gemini, mikrofon a český hlas se ověřují ručně:
 
 ```bash
 .venv\Scripts\python.exe run.py --live-check
@@ -177,7 +177,11 @@ ručně:
 
 - **Latence prvního zvuku.** Měří se poslechem a v logu; závisí na síti
   a na tom, jak rychle Google odpoví.
-- **Přerušení řeči (barge-in).** Ověřuje se ručně: nech model mluvit a
-  začni mluvit přes něj; playback se musí zastavit.
-- **Ozvěna z reproduktorů.** Bez AEC se ověřuje sluchátky.
+- **Barge-in na reproduktorech.** Echo gate mikrofon během přehrávání
+  záměrně zavírá; ověřuje se sluchátky s `live_echo_suppression: "off"`.
+- **Skutečná akustická ozvěna.** Gating je automaticky testovaný
+  s falešnými hodinami; reálné zpoždění reproduktorů se ladí poslechem
+  a `live_echo_guard_ms`.
+- **Skutečný 15minutový `go_away`.** Test simuluje zprávy; živé
+  připojení a přepnutí handle se ověřuje delším hovorem přes `run.py --live`.
 

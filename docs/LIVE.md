@@ -1,8 +1,9 @@
 # Živý hovor — Gemini 4 Live + DeepSeek worker
 
-Stav: **živý hovor jde z okna i z terminálu**. Hlasová vrstva, worker,
-tlačítko **Živý hovor** a nastavení Gemini Live jsou hotové a testované.
-Z terminálu se pořád dá použít `run.py --live`.
+Stav: **živý hovor s potlačením ozvěny a obnovitelnou session**. Hlasová
+vrstva a worker jsou hotové a testované; napojení do okna a přepínač
+v nastavení přijdou v dalším kroku. Zatím se spouští z terminálu přes
+`run.py --live`.
 
 ## Proč jiný režim
 
@@ -20,15 +21,15 @@ audio model, ne Whisper + TTS.
 
 ```
 mikrofon ──16 kHz PCM──► Gemini 4 Live
-                              │
-                              │ delegate_task (NON_BLOCKING)
-                              ▼
-                    Worker: OpenCode + DeepSeek
-                    UI Automation, klikání, potvrzení
-                              │
-                              │ výsledek
-                              ▼
-                    Gemini 4 Live ──► reproduktory
+      ▲   (echo gate)          │
+      │                        │ delegate_task (NON_BLOCKING)
+      │                        ▼
+      │              Worker: OpenCode + DeepSeek
+      │              UI Automation, klikání, potvrzení
+      │                        │
+      │                        │ výsledek
+      │                        ▼
+reproduktory ◄──── Gemini 4 Live
 ```
 
 Hlasový model **nikdy nekliká sám**. Dostane jen tři vysoké nástroje:
@@ -75,11 +76,48 @@ potvrzení a kliknutí na posunuté souřadnice se neprovede.
    .venv\Scripts\python.exe run.py --live
    ```
 
-## Co uvidíš a uslyšíš
+## Ozvěna a sluchátka
 
-V okně se po zapnutí **Živý hovor** objeví karta se stavem (poslouchám /
-přemýšlím / mluvím), průběžným přepisem tvé řeči a odpovědi a stavem
-workeru. V terminálu platí:
+Gemini Live slyší i vlastní hlas z reproduktorů. Bez ošetření se může
+přerušit, protože si myslí, že mluví uživatel. `LiveSession` proto zná
+**playback-aware echo gate**: dokud má ve výstupním bufferu zvuk (plus
+krátký dozvuk zařízení a místnosti), posílá do Gemini ticho místo
+mikrofonu. Mikrofon se otevře, jakmile přehrávání dohraje.
+
+Chování se nastavuje v `config.json`:
+
+```json
+{
+  "live_echo_suppression": "auto",
+  "live_echo_guard_ms": 350
+}
+```
+
+| Hodnota | Kdy použít |
+|---|---|
+| `"auto"` (výchozí) | Podle názvu výstupního zařízení pozná sluchátka a tam gate vypne. Reproduktory nechá chráněné. |
+| `"gate"` | Vždy ztlumit mikrofon během přehrávání. Vhodné pro reproduktory a sdílené místnosti. |
+| `"off"` | Mikrofon jde vždy dál. Vhodné pro sluchátka s vlastním AEC, kde má fungovat barge-in (přerušení řečí). |
+
+`live_echo_guard_ms` je dozvuk po konci přehrávání. Když model na
+reproduktorech stále slyší sám sebe, zvyš ho (např. na `500`). Když je
+naopak mikrofon zbytečně dlouho zavřený, sniž ho.
+
+## Dlouhý hovor a obnovení
+
+Audio session Gemini má přibližně **15minutový limit**. Živý hovor to
+řeší sám:
+
+- `LiveSession` drží nejnovější `session_resumption` handle a při
+  `go_away` se okamžitě připojí znovu se stejným kontextem.
+- Když se během reconnectu dokončí worker, jeho `FunctionResponse`
+  zůstane ve frontě a pošle se, jakmile je nová session připravená.
+  Mapování task → function call se do té doby nezahazuje.
+- Každé dokončené kolo se ukládá i lokálně (`ConversationMemory`).
+  Když server handle odmítne, nová session dostane krátký přehled
+  dosavadního hovoru, takže ani 20+ minutový hovor neztratí téma.
+
+## Co uslyšíš
 
 - `ty: …` — průběžný přepis tvé řeči.
 - `pilot: …` — průběžný přepis odpovědi.
@@ -101,15 +139,17 @@ Při 30 minutách aktivního hovoru denně to je řádově **$8–10 měsíčně
 Když mikrofon streamuje i ticho, platíš i ticho — proto se vyplatí
 hovor ukončit, když ho nepotřebuješ.
 
-## Omezení prvního slice
+## Omezení
 
-- **15minutový limit** audio session. `LiveSession` se umí připojit znovu
-  a použít `session_resumption` handle, ale kontext po delším výpadku
-  nemusí být úplný.
-- **Ozvěna.** Bez sluchátek může model slyšet sám sebe a přerušit se.
-  AEC (echo cancellation) zatím není.
-- **Potvrzení.** V okně ho řeší `ConfirmBar` (Ctrl+Alt+Enter provede,
-  Ctrl+Alt+Esc zruší), v terminálu `a/N`.
+- **Echo gate není WebRTC AEC.** Ztlumí mikrofon během přehrávání, takže
+  na reproduktorech nefunguje barge-in (přerušení řečí) uprostřed
+  odpovědi. Pro barge-in použij sluchátka a `live_echo_suppression:
+  "off"`; skutečný AEC (adaptivní filtr) je možné doplnit později.
+- **Handle může vypršet.** Když Google resumption handle odmítne,
+  navážeme novou session z lokálního přehledu. Ten drží jen posledních
+  40 kol / 8000 znaků, ne celou historii.
+- **Potvrzení** běží v terminálu (`a/N`). V okně ho nahradí stávající
+  Ctrl+Alt+Enter panel.
 - **Jeden úkol najednou.** Když worker běží, druhý `delegate_task`
   vrátí `busy`.
 - **Jedna akce na krok.** Worker provede první akci z plánu, podívá se
@@ -132,8 +172,8 @@ jazyka a cesty ke klíči se dělají v **Nastavení → Živý hovor**.
 ```
 
 Pokrývají tvar nástrojů, přepis tool callu, doručení výsledku, worker
-loop, odmítnutí nevratné akce bez potvrzení a limit kroků. GUI testy
-navíc ověří zapnutí/vypnutí hovoru, úklid zvuku a vláken, chybějící klíč
-s přechodem na diktování, události okna, `Ctrl+Alt+Esc` a čekání na
-ConfirmBar. Skutečné připojení k Gemini a mikrofon se testují ručně přes
-`run.py --live`.
+loop, odmítnutí nevratné akce bez potvrzení, limit kroků, playback
+gating, reconnect na `go_away` s resumption handlem, doručení pending
+výsledků po reconnectu (právě jednou i při souběhu s dokončeným
+workerem) a kontext 20+ minutového hovoru. Skutečné
+připojení k Gemini a mikrofon se testují ručně přes `run.py --live`.

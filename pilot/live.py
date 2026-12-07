@@ -18,6 +18,7 @@ import asyncio
 import base64
 import os
 import threading
+import time
 from pathlib import Path
 from typing import Callable, Protocol
 
@@ -32,6 +33,21 @@ SAMPLE_RATE_OUT = 24000
 CHUNK_MS = 20
 FRAMES_IN = SAMPLE_RATE_IN * CHUNK_MS // 1000
 FRAMES_OUT = SAMPLE_RATE_OUT * CHUNK_MS // 1000
+
+# Odhad, o kolik později zvuk skutečně doletí z bufferu do reproduktorů.
+# Používá se jen pro echo gate, ne pro časování přehrávání.
+PLAYBACK_LATENCY_MS = 120
+
+HEADPHONE_HINTS = (
+    "headphone",
+    "headset",
+    "earphone",
+    "earbud",
+    "airpods",
+    "buds",
+    "sluchát",
+    "sluchat",
+)
 
 SYSTEM_PROMPT = """\
 Jsi Pilot, hlasový asistent běžící na českém Windows. Uživatel na tebe mluví
@@ -119,6 +135,169 @@ def _append_transcript(buffer: str, chunk: str) -> tuple[str, str]:
     if chunk.startswith(buffer):
         return chunk, chunk[len(buffer) :]
     return buffer + chunk, chunk
+
+
+# ------------------------------------------------------ potlačení ozvěny
+
+
+def _output_device_name(cfg) -> str:
+    """Název výstupního zařízení pro rozhodnutí auto režimu. Nikdy nespadne."""
+    try:
+        info = sd.query_devices(getattr(cfg, "live_output_device", None), "output")
+        return str(info.get("name") or "")
+    except Exception:
+        return ""
+
+
+def requested_echo_mode(cfg) -> str:
+    """Vrátí "gate", "off" nebo "auto" tak, jak je v configu."""
+    raw = str(getattr(cfg, "live_echo_suppression", "auto") or "auto").strip().lower()
+    if raw in ("gate", "on", "speakers", "reproduktory"):
+        return "gate"
+    if raw in ("off", "none", "headset", "sluchatka", "sluchátka"):
+        return "off"
+    return "auto"
+
+
+def resolve_echo_mode(cfg, device_name: str | None = None) -> str:
+    """Přeloží `live_echo_suppression` na "gate" nebo "off".
+
+    - "gate" / "on" / "speakers" → mikrofon se během přehrávání ztlumí.
+    - "off" / "none" / "headset" → mikrofon jde dál, barge-in zůstane.
+    - "auto" (výchozí) → sluchátka podle názvu zařízení vypnou gate.
+    """
+    requested = requested_echo_mode(cfg)
+    if requested in ("gate", "off"):
+        return requested
+
+    name = device_name if device_name is not None else _output_device_name(cfg)
+    name = (name or "").lower()
+    if any(hint in name for hint in HEADPHONE_HINTS):
+        return "off"
+    return "gate"
+
+
+class EchoGuard:
+    """Playback-aware mikrofonní gate.
+
+    Gemini Live slyší sám sebe z reproduktorů a může se přerušit. Dokud
+    máme ve výstupním bufferu zvuk (plus malý dozvuk zařízení a místnosti),
+    posíláme do Gemini ticho místo mikrofonu. Sluchátka s vlastním AEC
+    používají režim "off", takže přerušení řečí funguje dál.
+
+    Třída je záměrně bez závislosti na sounddevice, aby šla testovat
+    s falešnými hodinami.
+    """
+
+    def __init__(
+        self,
+        mode: str = "gate",
+        tail_ms: int = 350,
+        latency_ms: int = PLAYBACK_LATENCY_MS,
+        clock: Callable[[], float] = time.monotonic,
+    ):
+        normalized = str(mode or "").strip().lower()
+        self.mode = normalized if normalized in ("gate", "off") else "gate"
+        self.tail_s = max(0.0, float(tail_ms) / 1000)
+        self.latency_s = max(0.0, float(latency_ms) / 1000)
+        self.clock = clock
+        self._until = 0.0
+        self._lock = threading.Lock()
+
+    @property
+    def active(self) -> bool:
+        return self.mode == "gate"
+
+    def note_playback(self, data: bytes | bytearray | int, now: float | None = None) -> None:
+        """Prodluž ztlumení o dobu, kterou bude tento kus zvuku hrát."""
+        if not self.active:
+            return
+        size = data if isinstance(data, int) else len(data)
+        if size <= 0:
+            return
+        seconds = size / (SAMPLE_RATE_OUT * 2)  # mono int16
+        moment = self.clock() if now is None else now
+        with self._lock:
+            self._until = max(
+                self._until, moment + seconds + self.latency_s + self.tail_s
+            )
+
+    def allows_input(self, now: float | None = None) -> bool:
+        if not self.active:
+            return True
+        moment = self.clock() if now is None else now
+        with self._lock:
+            return moment >= self._until
+
+    def gate(self, data: bytes, now: float | None = None) -> bytes:
+        """Vrátí buď původní vzorek, nebo stejně dlouhé ticho."""
+        if not data or self.allows_input(now):
+            return data
+        return b"\x00" * len(data)
+
+    def remaining(self, now: float | None = None) -> float:
+        if not self.active:
+            return 0.0
+        moment = self.clock() if now is None else now
+        with self._lock:
+            return max(0.0, self._until - moment)
+
+    def reset(self) -> None:
+        with self._lock:
+            self._until = 0.0
+
+
+# ----------------------------------------------------- kontext hovoru
+
+
+class ConversationMemory:
+    """Krátký lokální zápisník hovoru pro obnovu po reconnectu.
+
+    Resumption handle obnoví kontext na serveru. Když ho server odmítne
+    (nebo vyprší), pošleme nové session přehled z tohoto zápisníku, aby
+    ani 20+ minutový hovor neztratil, o čem se mluvilo.
+    """
+
+    def __init__(self, max_turns: int = 40, max_chars: int = 8000):
+        self.max_turns = max(1, int(max_turns))
+        self.max_chars = max(200, int(max_chars))
+        self._turns: list[tuple[str, str]] = []
+
+    def record(self, heard: str, answer: str) -> None:
+        heard = (heard or "").strip()
+        answer = (answer or "").strip()
+        if not heard and not answer:
+            return
+        self._turns.append((heard, answer))
+        while len(self._turns) > self.max_turns:
+            self._turns.pop(0)
+        while len(self._turns) > 1 and self._size() > self.max_chars:
+            self._turns.pop(0)
+
+    def _size(self) -> int:
+        return sum(len(heard) + len(answer) + 24 for heard, answer in self._turns)
+
+    def __len__(self) -> int:
+        return len(self._turns)
+
+    @property
+    def turns(self) -> list[tuple[str, str]]:
+        return list(self._turns)
+
+    def context_prompt(self) -> str:
+        if not self._turns:
+            return ""
+        lines = ["Pokračujeme v přerušeném hlasovém hovoru. Dosavadní průběh:"]
+        for heard, answer in self._turns:
+            if heard:
+                lines.append(f"Uživatel: {heard}")
+            if answer:
+                lines.append(f"Pilot: {answer}")
+        lines.append("Navazuj na to, co už bylo řečeno. Neopakuj celý přehled.")
+        text = "\n".join(lines)
+        if len(text) > self.max_chars:
+            text = text[-self.max_chars :]
+        return text
 
 
 # ------------------------------------------------------------- nástroje
@@ -223,11 +402,23 @@ class LiveSession:
         self._out_stream = None
         self._play_buf = bytearray()
         self._play_lock = threading.Lock()
+        requested_echo = requested_echo_mode(cfg)
+        self._echo_auto = requested_echo == "auto"
+        self._echo: EchoGuard | None = EchoGuard(
+            requested_echo if requested_echo in ("gate", "off") else "gate",
+            tail_ms=int(getattr(cfg, "live_echo_guard_ms", 350) or 0),
+        )
 
         self._session_handle: str | None = None
         self._inflight: dict[str, str] = {}  # worker task id -> function call id
         self._inflight_lock = threading.Lock()
+        self._pending: dict[str, types.FunctionResponse] = {}
+        self._delivering: set[str] = set()
+        self._pending_lock = threading.Lock()
+        self._go_away = False
+        self._connections = 0
 
+        self._memory = ConversationMemory()
         self._heard_buf = ""
         self._answer_buf = ""
         self._state = "idle"
@@ -237,6 +428,23 @@ class LiveSession:
     @property
     def running(self) -> bool:
         return bool(self._thread and self._thread.is_alive() and not self._stop.is_set())
+
+    @property
+    def memory(self) -> ConversationMemory:
+        return self._memory
+
+    @property
+    def session_handle(self) -> str | None:
+        return self._session_handle
+
+    @property
+    def echo_mode(self) -> str:
+        return self._echo.mode if self._echo is not None else "gate"
+
+    @property
+    def pending_responses(self) -> list[types.FunctionResponse]:
+        with self._pending_lock:
+            return list(self._pending.values())
 
     def start(self) -> None:
         if self.running:
@@ -294,17 +502,39 @@ class LiveSession:
             api_key=self.api_key, http_options={"api_version": "v1beta"}
         )
         errors = 0
+        resume_errors = 0
 
         while not self._stop.is_set():
+            resuming = bool(self._session_handle)
+            connected = False
             try:
                 async with client.aio.live.connect(
                     model=self.cfg.live_model, config=self._connect_config()
                 ) as session:
+                    connected = True
+                    resume_errors = 0
                     self._session = session
+                    self._go_away = False
+                    self._connections += 1
                     errors = 0
+
+                    # Nejdřív dones výsledky, které se nestihly odeslat před
+                    # výpadkem. Teprve pak otevřeme mikrofon, aby model dostal
+                    # celý stav dřív, než začne poslouchat.
+                    await self._flush_pending(session)
+                    if not resuming:
+                        await self._send_context_primer(session)
+
                     self._open_audio()
                     self._set_state("listening")
-                    self._emit({"type": "live_connected", "model": self.cfg.live_model})
+                    self._emit(
+                        {
+                            "type": "live_connected",
+                            "model": self.cfg.live_model,
+                            "resumed": resuming,
+                            "session": self._connections,
+                        }
+                    )
 
                     sender = asyncio.create_task(self._send_loop(session))
                     receiver = asyncio.create_task(self._receive_loop(session))
@@ -330,6 +560,34 @@ class LiveSession:
                 if self._stop.is_set():
                     break
                 errors += 1
+
+                # Když selhalo obnovení přes handle, zkusíme ho ještě jednou
+                # (může jít o krátký výpadek sítě). Teprve pak novou session
+                # s lokálním přehledem hovoru; handle nesmí zablokovat hovor.
+                if not connected and self._session_handle:
+                    resume_errors += 1
+                    if resume_errors < 2:
+                        self._emit(
+                            {
+                                "type": "live_state",
+                                "value": "resuming",
+                                "detail": "Obnovuji přerušenou session.",
+                            }
+                        )
+                    else:
+                        self._session_handle = None
+                        resume_errors = 0
+                        self._emit(
+                            {
+                                "type": "live_state",
+                                "value": "resuming_failed",
+                                "detail": "Obnovení kontextu selhalo, začínám novou session.",
+                            }
+                        )
+                    errors = 1
+                    await asyncio.sleep(1.0)
+                    continue
+
                 self._emit(
                     {"type": "live_state", "value": "error", "detail": str(exc)}
                 )
@@ -348,7 +606,53 @@ class LiveSession:
                 break
             self._set_state("connecting")
             self._clear_audio_queue()
-            await asyncio.sleep(0.5)
+            # go_away znamená blížící se konec session; reconnect chceme hned.
+            reconnect_fast = self._go_away
+            self._go_away = False
+            await asyncio.sleep(0.05 if reconnect_fast else 0.5)
+
+    async def _send_context_primer(self, session) -> None:
+        """Po ztrátě handle pošle nové session lokální přehled hovoru."""
+        prompt = self._memory.context_prompt()
+        if not prompt:
+            return
+        try:
+            await session.send_client_content(
+                turns=types.Content(role="user", parts=[types.Part(text=prompt)]),
+                turn_complete=True,
+            )
+            self._emit(
+                {
+                    "type": "live_context_restored",
+                    "turns": len(self._memory),
+                }
+            )
+        except Exception as exc:
+            self._emit({"type": "live_state", "value": "error", "detail": str(exc)})
+
+    async def _flush_pending(self, session) -> int:
+        """Pošle výsledky workeru, které čekají na připojení. Vrací počet."""
+        sent = 0
+        for response in self.pending_responses:
+            # Stejný výsledek může souběžně doručovat `_on_worker_done`
+            # (worker doběhl právě během reconnectu). Doručí ho jen ten,
+            # kdo získá nárok; druhý se tiše přeskočí.
+            if not self._claim_delivery(response.id):
+                continue
+            delivered = False
+            try:
+                await session.send_tool_response(function_responses=[response])
+                delivered = True
+            except Exception as exc:
+                self._emit({"type": "live_state", "value": "error", "detail": str(exc)})
+                break
+            finally:
+                self._release_delivery(response.id, delivered)
+            if delivered:
+                sent += 1
+        if sent:
+            self._emit({"type": "live_results_resent", "count": sent})
+        return sent
 
     def _clear_audio_queue(self) -> None:
         queue = self._queue
@@ -372,6 +676,12 @@ class LiveSession:
 
     def _open_audio(self) -> None:
         self._close_audio()
+        if self._echo is None or self._echo_auto:
+            mode = resolve_echo_mode(self.cfg, _output_device_name(self.cfg))
+            tail_ms = int(getattr(self.cfg, "live_echo_guard_ms", 350) or 0)
+            self._echo = EchoGuard(mode, tail_ms=tail_ms)
+        self._echo.reset()
+        self._emit({"type": "live_echo", "mode": self._echo.mode})
         try:
             self._in_stream = sd.InputStream(
                 samplerate=SAMPLE_RATE_IN,
@@ -417,11 +727,18 @@ class LiveSession:
         loop = self._loop
         if loop is None or self._stop.is_set():
             return
-        data = bytes(indata)
+        data = self._gated_mic(bytes(indata))
         try:
             loop.call_soon_threadsafe(self._enqueue_audio, data)
         except RuntimeError:
             pass
+
+    def _gated_mic(self, data: bytes) -> bytes:
+        """Vrátí mikrofon, nebo ticho, když zrovna hrajeme do reproduktorů."""
+        guard = self._echo
+        if guard is None:
+            return data
+        return guard.gate(data)
 
     def _enqueue_audio(self, data: bytes) -> None:
         queue = self._queue
@@ -452,14 +769,24 @@ class LiveSession:
         if not data:
             return
         with self._play_lock:
+            queued = len(self._play_buf)
             self._play_buf.extend(data)
             cap = SAMPLE_RATE_OUT * 2 * 30  # 30 s
             if len(self._play_buf) > cap:
                 del self._play_buf[: len(self._play_buf) - cap]
+        guard = self._echo
+        if guard is not None:
+            # Do gate se počítá i zvuk, který už byl v bufferu před tímto
+            # kusem; Gemini umí poslat sekundu audia rychleji než v reálném
+            # čase a mikrofon musí zůstat zavřený, dokud nedohraje.
+            guard.note_playback(queued + len(data))
 
     def _clear_playback(self) -> None:
         with self._play_lock:
             self._play_buf.clear()
+        guard = self._echo
+        if guard is not None:
+            guard.reset()
 
     # -------------------------------------------------------- příjem
 
@@ -479,29 +806,47 @@ class LiveSession:
         async for message in session.receive():
             if self._stop.is_set():
                 break
-
-            update = message.session_resumption_update
-            if update is not None and update.new_handle:
-                self._session_handle = update.new_handle
-
-            if message.go_away is not None:
-                self._emit(
-                    {
-                        "type": "live_state",
-                        "value": "reconnecting",
-                        "detail": "Session se blíží ke konci, připojuji znovu.",
-                    }
-                )
+            if not await self._handle_server_message(session, message):
                 break
 
-            if message.server_content is not None:
-                await self._handle_server_content(message.server_content)
+    async def _handle_server_message(self, session, message) -> bool:
+        """Zpracuje jednu zprávu. False znamená ukončit receive loop."""
+        update = message.session_resumption_update
+        if update is not None and update.new_handle:
+            # Handle se během hovoru mění. Vždy držíme ten nejnovější, aby
+            # reconnect po 15 minutách navázal přesně tam, kde jsme skončili.
+            self._session_handle = update.new_handle
+            self._emit(
+                {
+                    "type": "live_resumption",
+                    "resumable": bool(update.resumable),
+                    "handle_changed": True,
+                }
+            )
 
-            if message.tool_call is not None:
-                await self._handle_tool_call(session, message.tool_call)
+        if message.go_away is not None:
+            # go_away je normální konec 15minutové audio session. Handle už
+            # máme; po návratu z receive loopu se připojíme znovu.
+            self._go_away = True
+            self._emit(
+                {
+                    "type": "live_state",
+                    "value": "reconnecting",
+                    "detail": "Session se blíží ke konci, připojuji znovu.",
+                }
+            )
+            return False
 
-            if message.tool_call_cancellation is not None:
-                self._cancel_function_calls(message.tool_call_cancellation.ids or [])
+        if message.server_content is not None:
+            await self._handle_server_content(message.server_content)
+
+        if message.tool_call is not None:
+            await self._handle_tool_call(session, message.tool_call)
+
+        if message.tool_call_cancellation is not None:
+            self._cancel_function_calls(message.tool_call_cancellation.ids or [])
+
+        return True
 
     async def _handle_server_content(self, content) -> None:
         if content.interrupted:
@@ -535,10 +880,15 @@ class LiveSession:
                 self._set_state("speaking")
 
         if content.turn_complete:
-            if self._heard_buf.strip():
-                self._emit({"type": "heard", "text": self._heard_buf.strip()})
-            if self._answer_buf.strip():
-                self._emit({"type": "answer", "text": self._answer_buf.strip()})
+            heard = self._heard_buf.strip()
+            answer = self._answer_buf.strip()
+            if heard:
+                self._emit({"type": "heard", "text": heard})
+            if answer:
+                self._emit({"type": "answer", "text": answer})
+            # Uloženo pro reconnect bez resumption handle i pro 20+ minutové
+            # hovory, kde se session během dne několikrát obnovuje.
+            self._memory.record(heard, answer)
             self._heard_buf = ""
             self._answer_buf = ""
             self._set_state("listening")
@@ -612,10 +962,8 @@ class LiveSession:
                     )
                 )
 
-        if responses:
-            target = session or self._session
-            if target is not None:
-                await target.send_tool_response(function_responses=responses)
+        for response in responses:
+            await self._send_response(response, session)
 
     def _response(
         self,
@@ -637,13 +985,16 @@ class LiveSession:
             task_ids = [task_id for task_id, fc_id in self._inflight.items() if fc_id in ids]
             for task_id in task_ids:
                 self._inflight.pop(task_id, None)
+        with self._pending_lock:
+            for response_id in ids:
+                self._pending.pop(response_id, None)
         for task_id in task_ids:
             self.delegate.cancel(task_id)
 
     def _on_worker_done(self, task: TaskHandle) -> None:
         with self._inflight_lock:
             fc_id = self._inflight.pop(task.id, None)
-        if not fc_id or self._loop is None:
+        if not fc_id:
             return
 
         result = task.result
@@ -663,12 +1014,17 @@ class LiveSession:
             }
         )
         response = self._result_response(fc_id, payload)
+        if self._loop is None:
+            self._remember_pending(response)
+            return
         try:
             asyncio.run_coroutine_threadsafe(
                 self._send_response(response), self._loop
             )
         except RuntimeError:
-            pass
+            # Loop už skončil (nebo se právě zavírá). Výsledek nezahazujeme;
+            # při dalším připojení se pošle znovu.
+            self._remember_pending(response)
 
     def _result_response(
         self, fc_id: str, payload: dict
@@ -680,15 +1036,48 @@ class LiveSession:
             scheduling=types.FunctionResponseScheduling.WHEN_IDLE,
         )
 
-    async def _send_response(self, response: types.FunctionResponse) -> None:
-        session = self._session
-        if session is not None:
-            try:
-                await session.send_tool_response(function_responses=[response])
-            except Exception as exc:
-                self._emit(
-                    {"type": "live_state", "value": "error", "detail": str(exc)}
-                )
+    def _remember_pending(self, response: types.FunctionResponse) -> None:
+        with self._pending_lock:
+            self._pending[response.id] = response
+
+    def _claim_delivery(self, response_id: str) -> bool:
+        """Rezervuje doručení výsledku; False = už ho doručuje někdo jiný."""
+        with self._pending_lock:
+            if response_id in self._delivering:
+                return False
+            self._delivering.add(response_id)
+            return True
+
+    def _release_delivery(self, response_id: str, delivered: bool) -> None:
+        with self._pending_lock:
+            self._delivering.discard(response_id)
+            if delivered:
+                self._pending.pop(response_id, None)
+
+    async def _send_response(
+        self, response: types.FunctionResponse, session=None
+    ) -> None:
+        # Nejdřív si odpověď uložíme. Když session během reconnectu chybí
+        # nebo send selže, zůstane ve frontě a `_flush_pending` ji doručí,
+        # jakmile je nová session připravená.
+        self._remember_pending(response)
+        if not self._claim_delivery(response.id):
+            # Už ji doručuje `_flush_pending` po reconnectu.
+            return
+        delivered = False
+        target = session or self._session
+        if target is None:
+            self._release_delivery(response.id, False)
+            return
+        try:
+            await target.send_tool_response(function_responses=[response])
+            delivered = True
+        except Exception as exc:
+            self._emit(
+                {"type": "live_state", "value": "error", "detail": str(exc)}
+            )
+        finally:
+            self._release_delivery(response.id, delivered)
 
     # ------------------------------------------------------ nastavení
 
@@ -698,9 +1087,12 @@ class LiveSession:
                 function_declarations=[delegate_tool(), status_tool(), cancel_tool()]
             )
         ]
-        resumption = None
-        if self._session_handle:
-            resumption = types.SessionResumptionConfig(handle=self._session_handle)
+        # I první session žádá resumption config, jinak server posílá
+        # `session_resumption_update` jen zřídka a po 15 minutách bychom
+        # neměli čím navázat.
+        resumption = types.SessionResumptionConfig(
+            handle=self._session_handle or None
+        )
 
         return types.LiveConnectConfig(
             response_modalities=["AUDIO"],
