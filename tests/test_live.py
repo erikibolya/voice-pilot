@@ -296,6 +296,40 @@ def test_dvacetiminutovy_hovor_udrzi_kontext_i_po_go_away():
     assert "téma 20" in prompt
 
 
+def test_soubezne_doruceni_posle_vysledek_jen_jednou():
+    """Worker doběhne během flush: výsledek se nesmí poslat dvakrát."""
+    live = LiveSession(Config(), delegate=FakeDelegate(), api_key="test")
+    session = SlowSession()
+    response = live._result_response("fc-1", {"ok": True, "result": "Hotovo."})
+    live._remember_pending(response)
+
+    async def scenario():
+        await asyncio.gather(
+            live._flush_pending(session),
+            live._send_response(response, session),
+        )
+
+    asyncio.run(scenario())
+
+    assert [r.id for r in session.responses] == ["fc-1"]
+    assert live.pending_responses == []
+
+
+def test_selhany_send_zustane_ve_frone_a_posle_se_pozdeji():
+    live = LiveSession(Config(), delegate=FakeDelegate(), api_key="test")
+    response = live._result_response("fc-1", {"ok": True, "result": "Hotovo."})
+
+    asyncio.run(live._send_response(response, FailingSession()))
+
+    assert [r.id for r in live.pending_responses] == ["fc-1"]
+
+    nova = FakeSession()
+    asyncio.run(live._flush_pending(nova))
+
+    assert [r.id for r in nova.responses] == ["fc-1"]
+    assert live.pending_responses == []
+
+
 # ------------------------------------------------------------ nástroje
 
 
@@ -437,6 +471,19 @@ class FakeSession:
 
     async def send_client_content(self, turns=None, turn_complete=True):
         self.content.append(turns)
+
+
+class SlowSession(FakeSession):
+    """Odeslání se na jeden krok pozastaví, aby šel simulovat souběh."""
+
+    async def send_tool_response(self, function_responses):
+        await asyncio.sleep(0)
+        await super().send_tool_response(function_responses)
+
+
+class FailingSession(FakeSession):
+    async def send_tool_response(self, function_responses):
+        raise RuntimeError("session spadla")
 
 
 class FakeLoop:

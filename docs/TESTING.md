@@ -162,6 +162,8 @@ Projde mikrofon → Whisper → UI Automation → model → reproduktory a vypí
 | Nová session bez handle dostane přehled | `test_nova_session_bez_handle_dostane_lokalni_kontext` | lokální kontext |
 | **`go_away` zachová handle a čekající výsledek** | `test_go_away_zachova_handle_a_cekajici_vysledek` | reconnect + pending FunctionResponse |
 | **Reconnect loop naváže handlem a doručí výsledek** | `test_reconnect_po_go_away_pouzije_handle_a_doruci_vysledek` | dvě připojení, mapování úkolů |
+| Souběžné doručení po reconnectu pošle výsledek jednou | `test_soubezne_doruceni_posle_vysledek_jen_jednou` | deduplikace pending |
+| Selhané doručení zůstane ve frontě | `test_selhany_send_zustane_ve_frone_a_posle_se_pozdeji` | retry při nové session |
 | **20+ minutový hovor udrží kontext** | `test_dvacetiminutovy_hovor_udrzi_kontext_i_po_go_away` | handle po 15. minutě |
 
 Skutečné připojení k Gemini, mikrofon a český hlas se ověřují ručně:

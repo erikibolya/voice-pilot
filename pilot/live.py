@@ -413,6 +413,7 @@ class LiveSession:
         self._inflight: dict[str, str] = {}  # worker task id -> function call id
         self._inflight_lock = threading.Lock()
         self._pending: dict[str, types.FunctionResponse] = {}
+        self._delivering: set[str] = set()
         self._pending_lock = threading.Lock()
         self._go_away = False
         self._connections = 0
@@ -633,15 +634,22 @@ class LiveSession:
         """Pošle výsledky workeru, které čekají na připojení. Vrací počet."""
         sent = 0
         for response in self.pending_responses:
+            # Stejný výsledek může souběžně doručovat `_on_worker_done`
+            # (worker doběhl právě během reconnectu). Doručí ho jen ten,
+            # kdo získá nárok; druhý se tiše přeskočí.
+            if not self._claim_delivery(response.id):
+                continue
+            delivered = False
             try:
                 await session.send_tool_response(function_responses=[response])
+                delivered = True
             except Exception as exc:
                 self._emit({"type": "live_state", "value": "error", "detail": str(exc)})
                 break
-            with self._pending_lock:
-                if self._pending.get(response.id) is response:
-                    self._pending.pop(response.id, None)
-            sent += 1
+            finally:
+                self._release_delivery(response.id, delivered)
+            if delivered:
+                sent += 1
         if sent:
             self._emit({"type": "live_results_resent", "count": sent})
         return sent
@@ -1032,9 +1040,19 @@ class LiveSession:
         with self._pending_lock:
             self._pending[response.id] = response
 
-    def _forget_pending(self, response_id: str) -> None:
+    def _claim_delivery(self, response_id: str) -> bool:
+        """Rezervuje doručení výsledku; False = už ho doručuje někdo jiný."""
         with self._pending_lock:
-            self._pending.pop(response_id, None)
+            if response_id in self._delivering:
+                return False
+            self._delivering.add(response_id)
+            return True
+
+    def _release_delivery(self, response_id: str, delivered: bool) -> None:
+        with self._pending_lock:
+            self._delivering.discard(response_id)
+            if delivered:
+                self._pending.pop(response_id, None)
 
     async def _send_response(
         self, response: types.FunctionResponse, session=None
@@ -1043,17 +1061,23 @@ class LiveSession:
         # nebo send selže, zůstane ve frontě a `_flush_pending` ji doručí,
         # jakmile je nová session připravená.
         self._remember_pending(response)
+        if not self._claim_delivery(response.id):
+            # Už ji doručuje `_flush_pending` po reconnectu.
+            return
+        delivered = False
         target = session or self._session
         if target is None:
+            self._release_delivery(response.id, False)
             return
         try:
             await target.send_tool_response(function_responses=[response])
+            delivered = True
         except Exception as exc:
             self._emit(
                 {"type": "live_state", "value": "error", "detail": str(exc)}
             )
-            return
-        self._forget_pending(response.id)
+        finally:
+            self._release_delivery(response.id, delivered)
 
     # ------------------------------------------------------ nastavení
 

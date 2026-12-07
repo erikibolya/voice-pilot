@@ -173,5 +173,6 @@ budoucí přepínač v okně, ale zatím ho GUI nečte.
 Pokrývají tvar nástrojů, přepis tool callu, doručení výsledku, worker
 loop, odmítnutí nevratné akce bez potvrzení, limit kroků, playback
 gating, reconnect na `go_away` s resumption handlem, doručení pending
-výsledků po reconnectu a kontext 20+ minutového hovoru. Skutečné
+výsledků po reconnectu (právě jednou i při souběhu s dokončeným
+workerem) a kontext 20+ minutového hovoru. Skutečné
 připojení k Gemini a mikrofon se testují ručně přes `run.py --live`.
