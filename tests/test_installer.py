@@ -87,6 +87,9 @@ def test_release_workflow_ma_cistou_instalaci():
     assert "sys.prefix" in workflow
     # Skrytí systémového Pythonu, aby test nebyl falešně zelený.
     assert '-notmatch "python"' in workflow
+    # Import pilot.live musí běžet z $app, ne z checkoutu.
+    assert "Push-Location $app" in workflow
+    assert "pilot.live se nenačetl z instalace" in workflow
 
 
 def test_release_workflow_ma_live_smoke():
@@ -99,6 +102,9 @@ def test_release_workflow_ma_live_smoke():
     assert "GEMINI_API_KEY" in workflow
     # Klíč se nikam necommituje, bere se jen z prostředí runneru.
     assert "ci-placeholder" in workflow
+    # --live se startuje s limitem; jinak by reconnect loop mohl viset.
+    assert "WaitForExit(45000)" in workflow
+    assert "Stop-Process" in workflow
 
 
 def test_release_checklist_obsahuje_live_smoke():

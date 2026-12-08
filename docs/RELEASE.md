@@ -8,7 +8,7 @@ instalátor fungoval na **čistém Windows bez systémového Pythonu** a aby
 
 - [ ] CI na `dev` je zelené (`testy`, Windows runner).
 - [ ] `requirements.txt` obsahuje `google-genai`; přenosové závislosti
-      (google-auth, websockets, pydantic, httpx2/httpx, tenacity, …) řeší pip.
+      (google-auth, websockets, pydantic, httpx, tenacity, …) řeší pip.
 - [ ] `git grep -n "GEMINI_API_KEY\|live_api_key_file\|AIza"` nenajde klíč,
       `.env` ani soubor s klíčem. Klíč patří jen do prostředí nebo mimo repo.
 - [ ] `docs/LIVE.md`, `docs/TESTING.md` a `README.md` popisují živý režim
