@@ -75,7 +75,7 @@ def run(cfg) -> int:
     keys.cancel.connect(zrus)
 
     diktovani = {"zapnuto": False}
-    zivy = {"zapnuto": False}
+    zivy = {"zapnuto": False, "pripojeno": False}
 
     def prekryvy(payload: dict) -> None:
         """Překryvy se řídí stavem, ne vstupní cestou — platí i pro tlačítko."""
@@ -83,8 +83,36 @@ def run(cfg) -> int:
 
         if typ == "live":
             zivy["zapnuto"] = bool(payload.get("on"))
+            zivy["pripojeno"] = False
+            overlays.live_indicator(False)
             if zivy["zapnuto"]:
                 overlays.end_dictation()
+            return
+
+        if typ == "live_connected":
+            # Trvalý indikátor „LIVE · mikrofon → Google“ je vidět jen po
+            # skutečném navázání spojení, ne už při kliknutí na tlačítko.
+            zivy["pripojeno"] = True
+            overlays.live_indicator(True)
+            return
+
+        if typ == "live_cost":
+            overlays.live_cost(payload.get("text", ""))
+            return
+
+        if typ == "live_state":
+            stav = payload.get("value")
+            if stav in (
+                "connecting",
+                "reconnecting",
+                "resuming",
+                "resuming_failed",
+                "idle",
+                "error",
+                "fatal",
+            ):
+                zivy["pripojeno"] = False
+                overlays.live_indicator(False)
             return
 
         if typ == "dictation":

@@ -14,11 +14,14 @@ nevratných akcí.
 
 from __future__ import annotations
 
+import array
 import asyncio
 import base64
+import math
 import os
 import threading
 import time
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Protocol
 
@@ -122,6 +125,92 @@ def preflight(cfg) -> tuple[bool, str]:
     if not model:
         return False, "V config.json chybí `live_model` (např. gemini-4-live)."
     return True, f"Gemini Live: {model}"
+
+
+AUTH_HINTS = (
+    "unauthorized",
+    "permission_denied",
+    "permission denied",
+    "unauthenticated",
+    "authentication",
+    "invalid api key",
+    "invalid key",
+    "api key not valid",
+    "api_key_invalid",
+    "credentials",
+    "forbidden",
+    "401",
+    "403",
+)
+
+NETWORK_HINTS = (
+    "connection",
+    "connect",
+    "timeout",
+    "timed out",
+    "network",
+    "unreachable",
+    "temporarily unavailable",
+    "service unavailable",
+    "dns",
+    "ssl",
+    "websocket",
+    "socket",
+    "connection reset",
+    "connection refused",
+    "connection aborted",
+    "502",
+    "503",
+    "504",
+)
+
+
+def _error_code(exc: Exception) -> int | None:
+    for name in ("code", "status_code", "status"):
+        value = getattr(exc, name, None)
+        try:
+            return int(value)
+        except (TypeError, ValueError):
+            continue
+    return None
+
+
+def classify_live_error(exc: Exception) -> str:
+    """Rozdělí chybu Gemini Live na "auth", "network" nebo "other".
+
+    Jasné rozdělení dovolí enginu ukázat českou hlášku a přepnout na
+    Whisper/edge-tts dřív, než se ztratí celý hovor.
+    """
+    text = f"{type(exc).__name__}: {exc}".lower()
+    code = _error_code(exc)
+
+    if code in (401, 403) or any(hint in text for hint in AUTH_HINTS):
+        return "auth"
+    if (
+        isinstance(exc, (TimeoutError, asyncio.TimeoutError, ConnectionError, OSError))
+        or code in (408, 429, 500, 502, 503, 504)
+        or any(hint in text for hint in NETWORK_HINTS)
+    ):
+        return "network"
+    return "other"
+
+
+def friendly_live_error(exc: Exception | None = None, kind: str | None = None) -> str:
+    """Česká, konkrétní hláška pro uživatele. Nikdy neobsahuje klíč."""
+    kind = kind or (classify_live_error(exc) if exc is not None else "other")
+    if kind == "auth":
+        return (
+            "Gemini Live odmítl připojení: neplatný nebo expirovaný API klíč. "
+            "Zkontroluj GEMINI_API_KEY, nebo soubor v `live_api_key_file` "
+            "v config.json."
+        )
+    if kind == "network":
+        return (
+            "Nepodařilo se spojit s Gemini Live. Zkontroluj internet a zkus to "
+            "znovu; hovor byl ukončen."
+        )
+    text = str(exc or "").strip()
+    return f"Gemini Live selhal: {text}" if text else "Gemini Live selhal."
 
 
 def _append_transcript(buffer: str, chunk: str) -> tuple[str, str]:
@@ -247,7 +336,182 @@ class EchoGuard:
             self._until = 0.0
 
 
-# ----------------------------------------------------- kontext hovoru
+# ------------------------------------------------------ mikrofonní VAD
+
+
+class MicGate:
+    """Lokální gate: do Gemini jde jen řeč, ticho zůstává doma.
+
+    Drží krátký kruhový pre-roll (posledních `preroll_ms` zvuku). Když
+    hlasitost překročí práh, pošle pre-roll a teprve pak živý vzorek, aby
+    nezmizela první slabika. Během nečinnosti nevrací nic, takže se do
+    sítě neposílají prázdné chunky a neplatí se ticho.
+
+    Po konci řeči ale musí do Gemini dojít krátký dozvuk (`tail_ms`).
+    Serverový automatický VAD pozná konec věty jen ze skutečných vzorků
+    ticha v uplinku; kdybychom po řeči přestali posílat úplně, model by
+    nikdy neuzavřel tah a neodpověděl. Dozvuk je proto shora omezený —
+    po něm se už neposílá nic, dokud uživatel znovu nepromluví.
+
+    Bez závislosti na sounddevice, aby šla testovat s falešnými vzorky.
+    """
+
+    def __init__(
+        self,
+        enabled: bool = True,
+        threshold: float = 0.008,
+        preroll_ms: int = 300,
+        tail_ms: int = 700,
+        chunk_ms: int = CHUNK_MS,
+    ):
+        self.enabled = bool(enabled)
+        self.threshold = max(0.0, float(threshold))
+        self.chunk_ms = max(1, int(chunk_ms))
+        self.tail_ms = max(0, int(tail_ms))
+        self._preroll_chunks = max(0, int(preroll_ms) // self.chunk_ms)
+        self._tail_chunks = max(0, self.tail_ms // self.chunk_ms)
+        self._pre: list[bytes] = []
+        self._speaking = False
+        self._tail_left = 0
+
+    @property
+    def preroll_bytes(self) -> int:
+        return sum(len(chunk) for chunk in self._pre)
+
+    @staticmethod
+    def level(data: bytes) -> float:
+        """Normalizovaná hlasitost vzorku int16 (0..1)."""
+        if not data:
+            return 0.0
+        try:
+            samples = array.array("h")
+            samples.frombytes(data)
+        except (ValueError, TypeError):
+            return 0.0
+        if not samples:
+            return 0.0
+        stredni = sum(value * value for value in samples) / len(samples)
+        return math.sqrt(stredni) / 32768.0
+
+    def reset(self) -> None:
+        """Zahodí pre-roll i rozpracovaný dozvuk (např. po výpadku)."""
+        self._pre.clear()
+        self._speaking = False
+        self._tail_left = 0
+
+    def process(self, data: bytes) -> list[bytes]:
+        """Vrátí chunky k odeslání. Prázdný seznam = nic neposílat."""
+        if not data:
+            return []
+        if not self.enabled:
+            return [data]
+
+        if self.level(data) >= self.threshold:
+            out = self._pre
+            self._pre = []
+            self._speaking = True
+            self._tail_left = self._tail_chunks
+            return [*out, data]
+
+        # Ticho hned po řeči: pošli omezený dozvuk, aby serverový VAD
+        # poznal konec tahu. Až se dozvuk vyčerpá, ticho zase zůstane doma.
+        if self._speaking and self._tail_left > 0:
+            self._tail_left -= 1
+            if self._tail_left == 0:
+                self._speaking = False
+            return [data]
+
+        self._speaking = False
+        # Nečinné ticho: podržíme ho jen jako pre-roll pro začátek řeči.
+        self._pre.append(data)
+        if len(self._pre) > self._preroll_chunks:
+            del self._pre[: len(self._pre) - self._preroll_chunks]
+        return []
+
+
+# --------------------------------------------------------- odhad ceny
+
+
+@dataclass(frozen=True)
+class LiveCost:
+    input_tokens: int = 0
+    output_tokens: int = 0
+    usd: float = 0.0
+
+    def as_dict(self) -> dict:
+        return {
+            "input_tokens": self.input_tokens,
+            "output_tokens": self.output_tokens,
+            "usd": round(self.usd, 6),
+            "text": self.text(),
+        }
+
+    def text(self) -> str:
+        return f"Odhad ceny: ${self.usd:.3f}".replace(".", ",")
+
+
+class CostMeter:
+    """Orientační cena hovoru z `usage_metadata` od Gemini.
+
+    Usage metadata jsou kumulativní pro session, ale během reconnectu může
+    nová session začít znovu od nuly. Držíme maximum, takže odhad nikdy
+    neuskočí zpět a neztratí už zaplacený čas.
+    """
+
+    def __init__(
+        self,
+        input_per_min: float = 0.005,
+        output_per_min: float = 0.018,
+        tokens_per_second: float = 32.0,
+    ):
+        self.input_per_min = max(0.0, float(input_per_min))
+        self.output_per_min = max(0.0, float(output_per_min))
+        self.tokens_per_second = max(1.0, float(tokens_per_second))
+        self._input = 0
+        self._output = 0
+        self._cost = LiveCost()
+
+    @staticmethod
+    def _audio_tokens(details, fallback: int) -> int:
+        """Když Gemini pošle rozpad podle modality, ber jen audio tokeny."""
+        total = 0
+        seen = False
+        for item in details or []:
+            modality = str(getattr(item, "modality", "") or "").upper()
+            if "AUDIO" not in modality:
+                continue
+            seen = True
+            total += int(getattr(item, "token_count", 0) or 0)
+        return total if seen else fallback
+
+    def reset(self) -> None:
+        self._input = 0
+        self._output = 0
+        self._cost = LiveCost()
+
+    def update(self, usage) -> LiveCost:
+        prompt = int(getattr(usage, "prompt_token_count", 0) or 0)
+        response = int(getattr(usage, "response_token_count", 0) or 0)
+        prompt = self._audio_tokens(
+            getattr(usage, "prompt_tokens_details", None), prompt
+        )
+        response = self._audio_tokens(
+            getattr(usage, "response_tokens_details", None), response
+        )
+        self._input = max(self._input, prompt)
+        self._output = max(self._output, response)
+
+        input_minutes = self._input / self.tokens_per_second / 60.0
+        output_minutes = self._output / self.tokens_per_second / 60.0
+        usd = (
+            input_minutes * self.input_per_min
+            + output_minutes * self.output_per_min
+        )
+        self._cost = LiveCost(self._input, self._output, usd)
+        return self._cost
+
+    def snapshot(self) -> LiveCost:
+        return self._cost
 
 
 class ConversationMemory:
@@ -408,6 +672,23 @@ class LiveSession:
             requested_echo if requested_echo in ("gate", "off") else "gate",
             tail_ms=int(getattr(cfg, "live_echo_guard_ms", 350) or 0),
         )
+        self._mic_gate = MicGate(
+            enabled=bool(getattr(cfg, "live_mic_gate", True)),
+            threshold=float(getattr(cfg, "live_mic_gate_threshold", 0.008)),
+            preroll_ms=int(getattr(cfg, "live_mic_preroll_ms", 300) or 0),
+            tail_ms=int(getattr(cfg, "live_mic_tail_ms", 700) or 0),
+        )
+        self._cost = CostMeter(
+            input_per_min=float(
+                getattr(cfg, "live_price_input_per_min", 0.005) or 0.0
+            ),
+            output_per_min=float(
+                getattr(cfg, "live_price_output_per_min", 0.018) or 0.0
+            ),
+            tokens_per_second=float(
+                getattr(cfg, "live_audio_tokens_per_second", 32) or 32.0
+            ),
+        )
 
         self._session_handle: str | None = None
         self._inflight: dict[str, str] = {}  # worker task id -> function call id
@@ -442,6 +723,10 @@ class LiveSession:
         return self._echo.mode if self._echo is not None else "gate"
 
     @property
+    def cost(self) -> LiveCost:
+        return self._cost.snapshot()
+
+    @property
     def pending_responses(self) -> list[types.FunctionResponse]:
         with self._pending_lock:
             return list(self._pending.values())
@@ -456,6 +741,7 @@ class LiveSession:
                 "`live_api_key_file` v config.json."
             )
         self._stop.clear()
+        self._cost.reset()
         self._thread = threading.Thread(
             target=self._thread_main, daemon=True, name="gemini-live"
         )
@@ -489,7 +775,15 @@ class LiveSession:
         try:
             asyncio.run(self._run())
         except Exception as exc:  # pragma: no cover - pojistka proti pádu vlákna
-            self._emit({"type": "live_state", "value": "error", "detail": str(exc)})
+            kind = classify_live_error(exc)
+            self._emit(
+                {
+                    "type": "live_state",
+                    "value": "fatal",
+                    "detail": friendly_live_error(exc, kind),
+                    "kind": kind,
+                }
+            )
         finally:
             self._close_audio()
 
@@ -560,11 +854,14 @@ class LiveSession:
                 if self._stop.is_set():
                     break
                 errors += 1
+                kind = classify_live_error(exc)
+                zprava = friendly_live_error(exc, kind)
 
                 # Když selhalo obnovení přes handle, zkusíme ho ještě jednou
                 # (může jít o krátký výpadek sítě). Teprve pak novou session
                 # s lokálním přehledem hovoru; handle nesmí zablokovat hovor.
-                if not connected and self._session_handle:
+                # U auth chyby nemá smysl zkoušet handle ani novou session.
+                if kind != "auth" and not connected and self._session_handle:
                     resume_errors += 1
                     if resume_errors < 2:
                         self._emit(
@@ -589,14 +886,20 @@ class LiveSession:
                     continue
 
                 self._emit(
-                    {"type": "live_state", "value": "error", "detail": str(exc)}
+                    {
+                        "type": "live_state",
+                        "value": "error",
+                        "detail": zprava,
+                        "kind": kind,
+                    }
                 )
-                if errors >= 3:
+                if kind == "auth" or errors >= 3:
                     self._emit(
                         {
                             "type": "live_state",
                             "value": "fatal",
-                            "detail": f"Opakovaná chyba Gemini Live: {exc}",
+                            "detail": zprava,
+                            "kind": kind,
                         }
                     )
                     break
@@ -681,6 +984,7 @@ class LiveSession:
             tail_ms = int(getattr(self.cfg, "live_echo_guard_ms", 350) or 0)
             self._echo = EchoGuard(mode, tail_ms=tail_ms)
         self._echo.reset()
+        self._mic_gate.reset()
         self._emit({"type": "live_echo", "mode": self._echo.mode})
         try:
             self._in_stream = sd.InputStream(
@@ -727,18 +1031,20 @@ class LiveSession:
         loop = self._loop
         if loop is None or self._stop.is_set():
             return
-        data = self._gated_mic(bytes(indata))
-        try:
-            loop.call_soon_threadsafe(self._enqueue_audio, data)
-        except RuntimeError:
-            pass
-
-    def _gated_mic(self, data: bytes) -> bytes:
-        """Vrátí mikrofon, nebo ticho, když zrovna hrajeme do reproduktorů."""
         guard = self._echo
-        if guard is None:
-            return data
-        return guard.gate(data)
+        if guard is not None and not guard.allows_input():
+            # Během přehrávání neposíláme vůbec nic: šetří to tokeny a do
+            # pre-rollu se nedostanou nuly z echo gate. Zároveň zahodíme
+            # rozpracovaný dozvuk, ať se po přehrávání neposílá zastaralé
+            # ticho z doby před odpovědí.
+            self._mic_gate.reset()
+            return
+        data = bytes(indata)
+        for chunk in self._mic_gate.process(data):
+            try:
+                loop.call_soon_threadsafe(self._enqueue_audio, chunk)
+            except RuntimeError:
+                pass
 
     def _enqueue_audio(self, data: bytes) -> None:
         queue = self._queue
@@ -811,6 +1117,11 @@ class LiveSession:
 
     async def _handle_server_message(self, session, message) -> bool:
         """Zpracuje jednu zprávu. False znamená ukončit receive loop."""
+        usage = getattr(message, "usage_metadata", None)
+        if usage is not None:
+            cost = self._cost.update(usage)
+            self._emit({"type": "live_cost", **cost.as_dict()})
+
         update = message.session_resumption_update
         if update is not None and update.new_handle:
             # Handle se během hovoru mění. Vždy držíme ten nejnovější, aby

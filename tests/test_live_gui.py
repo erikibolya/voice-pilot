@@ -19,6 +19,7 @@ from pilot import config as config_mod
 from pilot.actions import Action, Plan
 from pilot.config import Config
 from pilot.engine import Engine
+from pilot.live import friendly_live_error
 from pilot.worker import TaskHandle, Worker
 
 
@@ -229,6 +230,65 @@ def test_start_bez_klice_ukaze_chybu_a_prepne_na_diktovani(monkeypatch):
     assert engine.live_running is False
 
 
+def test_start_s_neplatnym_klicem_prepne_na_diktovani(tmp_path, monkeypatch):
+    cfg = replace(Config(), live_api_key_file=str(_key_file(tmp_path)))
+    udalosti: list[dict] = []
+
+    class AuthLive(FakeLive):
+        def start(self) -> None:
+            raise RuntimeError("invalid api key")
+
+    engine = Engine(
+        cfg,
+        on_event=udalosti.append,
+        live_factory=lambda c, d, o: AuthLive(c, d, o),
+        worker_factory=lambda c, o, conf: FakeWorker(c, o, conf),
+    )
+    diktovani: list[bool] = []
+    monkeypatch.setattr(engine, "start_dictation", lambda: diktovani.append(True))
+
+    assert engine.start_live() is False
+    assert diktovani == [True], "auth chyba má přepnout na diktování"
+    assert engine.live_running is False
+
+    chyby = [u for u in udalosti if u.get("type") == "live_error"]
+    assert chyby, "auth chyba se musí ukázat"
+    assert "API klíč" in chyby[-1]["text"], "hláška má být česky a konkrétní"
+    assert chyby[-1].get("kind") == "auth"
+
+
+def test_network_fatal_prepne_na_diktovani(tmp_path, monkeypatch):
+    cfg = replace(Config(), live_api_key_file=str(_key_file(tmp_path)))
+    udalosti: list[dict] = []
+    drzak: dict = {}
+    engine = _engine(cfg, udalosti.append, drzak)
+
+    assert engine.start_live() is True
+    diktovani: list[bool] = []
+    monkeypatch.setattr(engine, "start_dictation", lambda: diktovani.append(True))
+
+    engine._on_live_event(
+        {
+            "type": "live_state",
+            "value": "fatal",
+            "detail": friendly_live_error(kind="network"),
+            "kind": "network",
+        }
+    )
+
+    assert _wait_for(
+        lambda: any(u.get("type") == "live_error" for u in udalosti)
+    ), "po fatální chybě se má ukázat hláška"
+    assert diktovani, "po fatální chybě se má zapnout diktování"
+    assert engine.live_running is False
+    assert drzak["live"].stopped is True
+
+    chyby = [u for u in udalosti if u.get("type") == "live_error"]
+    assert chyby, "síťová chyba se musí ukázat"
+    assert "internet" in chyby[-1]["text"]
+    assert chyby[-1].get("kind") == "network"
+
+
 def test_ctrl_alt_esc_zrusi_bezici_live_ukol(tmp_path):
     cfg = replace(Config(), live_api_key_file=str(_key_file(tmp_path)))
     drzak: dict = {}
@@ -355,6 +415,67 @@ def test_okno_ukaze_stavy_prepisy_a_worker(cfg, monkeypatch):
         assert window.live_button.text() == "Živý hovor"
     finally:
         window.really_quit()
+        app.processEvents()
+
+
+def test_okno_ukaze_live_indikator_jen_pri_pripojeni_a_cenu(cfg, monkeypatch):
+    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
+
+    from pilot.ui.window import MainWindow
+
+    app = _qt()
+    window = MainWindow(cfg, _engine(cfg))
+
+    try:
+        assert window.live_badge.isHidden() is True
+
+        window.receive({"type": "live", "on": True})
+        assert window.live_badge.isHidden() is True, (
+            "při kliknutí se ještě nepřipojuje, indikátor nemá svítit"
+        )
+
+        window.receive({"type": "live_connected", "model": "gemini-4-live"})
+        assert window.live_badge.isHidden() is False
+        assert window.live_badge.text() == "LIVE"
+
+        window.receive({"type": "live_cost", "usd": 0.004, "text": "Odhad ceny: $0,004"})
+        assert "0,004" in window.live_cost.text()
+        window.receive({"type": "live_cost", "usd": 0.012, "text": "Odhad ceny: $0,012"})
+        assert "0,012" in window.live_cost.text(), "cena se má aktualizovat"
+
+        window.receive({"type": "live_state", "value": "reconnecting"})
+        assert window.live_badge.isHidden() is True, (
+            "během reconnectu spojení neběží, indikátor má zmizet"
+        )
+
+        window.receive({"type": "live_connected", "model": "gemini-4-live"})
+        assert window.live_badge.isHidden() is False
+
+        window.receive({"type": "live", "on": False})
+        assert window.live_badge.isHidden() is True
+    finally:
+        window.really_quit()
+        app.processEvents()
+
+
+def test_overlay_indikator_sviti_jen_pri_pripojeni(cfg, monkeypatch):
+    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
+
+    from pilot.ui.overlay import LiveIndicator
+
+    app = _qt()
+    indicator = LiveIndicator()
+
+    try:
+        assert indicator.isVisible() is False
+        indicator.set_connected(True)
+        assert indicator.isVisible() is True
+        indicator.set_cost("Odhad ceny: $0,004")
+        assert indicator._cena == "Odhad ceny: $0,004"
+        indicator.set_connected(False)
+        assert indicator.isVisible() is False
+    finally:
+        indicator.close()
         app.processEvents()
 
 
