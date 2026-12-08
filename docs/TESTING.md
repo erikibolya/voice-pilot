@@ -180,6 +180,8 @@ Projde mikrofon → Whisper → UI Automation → model → reproduktory a vypí
 | Souběžné doručení po reconnectu pošle výsledek jednou | `test_soubezne_doruceni_posle_vysledek_jen_jednou` | deduplikace pending |
 | Selhané doručení zůstane ve frontě | `test_selhany_send_zustane_ve_frone_a_posle_se_pozdeji` | retry při nové session |
 | **20+ minutový hovor udrží kontext** | `test_dvacetiminutovy_hovor_udrzi_kontext_i_po_go_away` | handle po 15. minutě |
+| **Preflight odmítne chybějící klíč** | `test_preflight_odmitne_chybejici_klic` | hláška, ne traceback |
+| Preflight přijme klíč a hlásí verzi `google-genai` | `test_preflight_prijme_klic_a_model` | `--live-check` |
 
 Skutečné připojení k Gemini, mikrofon a český hlas se ověřují ručně:
 
@@ -199,4 +201,35 @@ Skutečné připojení k Gemini, mikrofon a český hlas se ověřují ručně:
   a `live_echo_guard_ms`.
 - **Skutečný 15minutový `go_away`.** Test simuluje zprávy; živé
   připojení a přepnutí handle se ověřuje delším hovorem přes `run.py --live`.
+
+## Instalátor a čistý Windows
+
+Instalátor musí fungovat bez systémového Pythonu a bez internetu, a to
+včetně živého hovoru. Automatické testy hlídají zapojení souborů; skutečnou
+instalaci ověřuje release workflow a ruční seznam v [RELEASE.md](RELEASE.md).
+
+| Funkce | Test | Poznámka |
+|---|---|---|
+| `requirements.txt` obsahuje `google-genai` | `test_pozadavky_obsahuji_google_genai` | zdroj pravdy pro kola |
+| vendor skript stáhne i přenosové závislosti | `test_vendor_deps_kontroluje_google_genai` | `google_auth`, `websockets`, … |
+| instalátor přibaluje Python i kola | `test_instalator_pribaluje_python_a_kola` | `vendor\python`, `vendor\wheels` |
+| bootstrap instaluje jen z místních kol | `test_bootstrap_instaluje_jen_z_mistnich_kol` | `--no-index --find-links` |
+| bootstrap ověří import živého režimu | `test_bootstrap_overi_import_google_genai` | `import pilot.live` |
+| build instalátoru nepustí chybějící kolo | `test_build_installer_overi_google_genai` | jinak by vznikl rozbitý setup |
+| `launch.cmd` předává argumenty | `test_launch_predava_argumenty` | `launch.cmd --live-check` |
+| release workflow dělá čistou instalaci | `test_release_workflow_ma_cistou_instalaci` | bez systémového Pythonu |
+| release workflow pustí `--live-check` | `test_release_workflow_ma_live_smoke` | zástupný klíč, jen preflight |
+| dokumentace má kontrolní seznam | `test_release_checklist_obsahuje_live_smoke` | `docs/RELEASE.md` |
+
+### Ruční ověření instalace
+
+1. VM nebo sandbox bez Pythonu v `PATH`.
+2. Spusť `voice-pilot-<verze>-setup.exe`; `install.log` musí skončit
+   `Hotovo.` bez `CHYBA:`.
+3. `python\python.exe -c "import google.genai; import pilot.live"` — bez
+   `ImportError` a bez chybějící DLL.
+4. `run.py --live-check` s `GEMINI_API_KEY` vypíše model i verzi balíčku
+   a skončí 0. Bez klíče skončí 1 se srozumitelnou hláškou.
+5. `run.py --live` se připojí a mluví; Ctrl+C hovor ukončí.
+6. Klíč není v repu, v `install.log` ani v žádném commitnutém souboru.
 

@@ -124,7 +124,18 @@ def preflight(cfg) -> tuple[bool, str]:
     model = str(getattr(cfg, "live_model", "") or "").strip()
     if not model:
         return False, "V config.json chybí `live_model` (např. gemini-4-live)."
-    return True, f"Gemini Live: {model}"
+
+    # Ověří, že přibalený balíček je opravdu nainstalovaný a použitelný.
+    # Instalátor ho vozí jako kolo, takže tahle kontrola odhalí rozbitou
+    # instalaci dřív, než se člověk pokusí volat.
+    genai_verze = getattr(genai, "__version__", "?")
+    if not hasattr(types, "LiveConnectConfig"):
+        return False, (
+            f"Balíček google-genai {genai_verze} neobsahuje Live API.\n"
+            "  Nainstaluj aktuální instalátor voice-pilotu."
+        )
+
+    return True, f"Gemini Live: {model} (google-genai {genai_verze})"
 
 
 AUTH_HINTS = (

@@ -28,6 +28,7 @@ from pilot.live import (
     classify_live_error,
     delegate_tool,
     friendly_live_error,
+    preflight,
     resolve_api_key,
     resolve_echo_mode,
 )
@@ -642,6 +643,34 @@ def test_klic_jde_z_env_i_ze_souboru(tmp_path, monkeypatch):
     key_file.write_text("ze-souboru\n", encoding="utf-8")
     cfg = replace(cfg, live_api_key_file=str(key_file))
     assert resolve_api_key(cfg) == "ze-souboru"
+
+
+def test_preflight_odmitne_chybejici_klic(monkeypatch):
+    for jmeno in ("GEMINI_API_KEY", "GOOGLE_API_KEY"):
+        monkeypatch.delenv(jmeno, raising=False)
+    cfg = replace(Config(), live_api_key_env="", live_api_key_file="")
+
+    ok, detail = preflight(cfg)
+
+    assert ok is False
+    assert "klíč" in detail
+    assert "aistudio.google.com/apikey" in detail
+
+
+def test_preflight_prijme_klic_a_model(monkeypatch):
+    cfg = replace(
+        Config(), live_api_key_env="VOICE_PILOT_PREFLIGHT_KEY", live_api_key_file=""
+    )
+    monkeypatch.setenv("VOICE_PILOT_PREFLIGHT_KEY", "testovaci-klic")
+
+    ok, detail = preflight(cfg)
+
+    assert ok is True
+    assert cfg.live_model in detail
+    # Přibalený balíček musí být vidět i v hlášce --live-check.
+    assert "google-genai" in detail
+    # Klíč se nikdy nesmí dostat do výstupu.
+    assert "testovaci-klic" not in detail
 
 
 # ------------------------------------------------------------- worker

@@ -103,6 +103,32 @@ jen text odpovědi.
    .venv\Scripts\python.exe run.py --live
    ```
 
+## V instalátoru
+
+Živý režim je součástí instalátoru, ne doinstalovaná volba:
+
+- `tools/vendor_deps.ps1` stáhne `google-genai` i přenosové závislosti
+  (`google-auth`, `pydantic`, `websockets`, `httpx`, `tenacity`, …)
+  do `installer/vendor/wheels` a ověří, že celý `requirements.txt` jde
+  vyřešit jen z nich.
+- `installer/voice-pilot.iss` přibaluje `vendor/python` a `vendor/wheels`.
+- `installer/bootstrap.ps1` nainstaluje balíčky z místních kol a ověří
+  `import google.genai` i `import pilot.live`.
+
+Na čistém Windows bez systémového Pythonu proto funguje i tohle:
+
+```powershell
+$app = "$env:LOCALAPPDATA\VoicePilot"
+& "$app\python\python.exe" "$app\run.py" --live-check
+& "$app\python\python.exe" "$app\run.py" --live
+# nebo zkratkou:
+& "$app\launch.cmd" --live-check
+```
+
+`--live-check` ověří klíč, model a že přibalené `google-genai` obsahuje
+Live API. Síť k tomu nepotřebuje; `--live` ano. Kompletní kontrolní seznam
+pro vydání je v [RELEASE.md](RELEASE.md).
+
 ## Ozvěna a sluchátka
 
 Gemini Live slyší i vlastní hlas z reproduktorů. Bez ošetření se může
@@ -271,5 +297,7 @@ z `usage_metadata`, viditelný indikátor jen při připojení, pád na
 diktování při chybě klíče/auth/sítě, reconnect na `go_away`
 s resumption handlem, doručení pending výsledků po reconnectu (právě
 jednou i při souběhu s dokončeným workerem) a kontext 20+ minutového
-hovoru. Skutečné připojení k Gemini a mikrofon se testují ručně přes
-`run.py --live`.
+hovoru. Preflight ověřuje chybějící klíč i platný klíč s modelem
+a verzí přibaleného `google-genai`. Skutečné připojení k Gemini
+a mikrofon se testují ručně přes `run.py --live`; instalaci na čistém
+Windows ověřuje `docs/RELEASE.md` a release workflow.
