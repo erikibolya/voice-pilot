@@ -15,3 +15,9 @@ cache/
 shots/
 models/
 *.log
+
+# secrets — klíč nikdy nepatří do repa
+.env
+.env.*
+*.key
+gemini.key
